@@ -27,19 +27,115 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Install npm dependencies
-        run: npm install
-
-      - name: Allow selecting .srknotes files in Android File Picker
+      - name: Install dependencies + Capacitor Native File Picker
         run: |
-          node -e "const fs=require('fs'); const p='src/WhiteboardApp.jsx'; fs.writeFileSync(p, fs.readFileSync(p,'utf8').replace('accept=\".srknotes,.json\"', 'accept=\"*/*\"'));"
+          npm install
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capawesome/capacitor-file-picker@6
+          npm install --no-save sharp
+
+      - name: Bridge Native Android File Picker into Web App
+        run: |
+          node << 'PATCH_EOF'
+          const fs = require('fs');
+
+          // 1. Add native Android FilePicker bridge in src/main.jsx (only runs inside Android build)
+          const mainPath = 'src/main.jsx';
+          let mainCode = fs.readFileSync(mainPath, 'utf8');
+          const androidBridge = `
+          import { Capacitor } from '@capacitor/core';
+          import { FilePicker } from '@capawesome/capacitor-file-picker';
+
+          function _b64ToBytes(b64) {
+            const clean = b64.includes(',') ? b64.split(',')[1] : b64;
+            const bin = atob(clean);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return bytes;
+          }
+
+          if (Capacitor.isNativePlatform()) {
+            const _androidTextCache = new Map();
+
+            window.__TAURI__ = {
+              dialog: {
+                open: async () => {
+                  const res = await FilePicker.pickFiles({ readData: true });
+                  const f = res?.files?.[0];
+                  if (!f || !f.data) return null;
+                  const bytes = _b64ToBytes(f.data);
+                  const text = new TextDecoder('utf-8').decode(bytes).replace(/^\\uFEFF/, '');
+                  const name = f.name || 'board.srknotes';
+                  _androidTextCache.set(name, text);
+                  return name;
+                },
+              },
+              fs: {
+                readTextFile: async (name) => {
+                  if (!_androidTextCache.has(name)) throw new Error('File not in cache');
+                  return _androidTextCache.get(name);
+                },
+                exists: async (name) => _androidTextCache.has(name),
+              },
+            };
+
+            window.__ANDROID_PICK_MEDIA__ = async () => {
+              const res = await FilePicker.pickFiles({ readData: true });
+              const out = [];
+              for (const f of res?.files || []) {
+                if (!f.data) continue;
+                const bytes = _b64ToBytes(f.data);
+                const name = f.name || 'imported-file';
+                let mime = f.mimeType || '';
+                if (!mime) {
+                  if (/\\.pdf$/i.test(name)) mime = 'application/pdf';
+                  else if (/\\.png$/i.test(name)) mime = 'image/png';
+                  else if (/\\.jpe?g$/i.test(name)) mime = 'image/jpeg';
+                  else if (/\\.webp$/i.test(name)) mime = 'image/webp';
+                  else if (/\\.gif$/i.test(name)) mime = 'image/gif';
+                }
+                out.push(new File([bytes], name, { type: mime }));
+              }
+              return out;
+            };
+          }
+          `;
+          mainCode = mainCode.replace(
+            'ReactDOM.createRoot(',
+            androidBridge + '\nReactDOM.createRoot('
+          );
+          fs.writeFileSync(mainPath, mainCode, 'utf8');
+
+          // 2. Wire the paperclip (Import Image / PDF) button to native Android FilePicker
+          const wbPath = 'src/WhiteboardApp.jsx';
+          let wbCode = fs.readFileSync(wbPath, 'utf8');
+          wbCode = wbCode.replace(
+            /onClick=\{\(\) => mediaInputRef\.current\?\.click\(\)\}/g,
+            `onClick={async () => {
+              if (window.__ANDROID_PICK_MEDIA__) {
+                try {
+                  const files = await window.__ANDROID_PICK_MEDIA__();
+                  files.forEach((f) => {
+                    if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) {
+                      importPdfFile(f);
+                    } else if (f.type.startsWith('image/') || /\\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(f.name)) {
+                      importImageFile(f);
+                    }
+                  });
+                } catch {}
+                return;
+              }
+              mediaInputRef.current?.click();
+            }}`
+          );
+          fs.writeFileSync(wbPath, wbCode, 'utf8');
+          console.log('Successfully wired native Android FilePicker.');
+          PATCH_EOF
 
       - name: Build web app
         run: npm run build
 
       - name: Wrap into Android project (Capacitor)
         run: |
-          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
           cat << 'EOF' > capacitor.config.json
           {
             "appId": "com.srknotes.v3",
@@ -51,6 +147,117 @@ jobs:
           }
           EOF
           npx cap add android
+
+      - name: Add Android Storage Permissions
+        run: |
+          node << 'PERM_EOF'
+          const fs = require('fs');
+          const manifestPath = 'android/app/src/main/AndroidManifest.xml';
+          let xml = fs.readFileSync(manifestPath, 'utf8');
+          const perms = `
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+              <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+          `;
+          xml = xml.replace(
+            '<uses-permission android:name="android.permission.INTERNET" />',
+            '<uses-permission android:name="android.permission.INTERNET" />' + perms
+          );
+          fs.writeFileSync(manifestPath, xml, 'utf8');
+          console.log('Added storage permissions to AndroidManifest.xml');
+          PERM_EOF
+
+      - name: Apply Custom SrkNotes V3 App Icon (Remove Default Capacitor Icon)
+        run: |
+          node scripts/generate-icons.mjs
+          node << 'ICON_EOF'
+          const fs = require('fs');
+          const path = require('path');
+          const sharp = require('sharp');
+
+          async function run() {
+            const srcIcon = path.resolve('scripts/app-icon.png');
+            const resDir = path.resolve('android/app/src/main/res');
+
+            // 1. Delete Capacitor's default cyan vector icon files so they never override our custom icon
+            const toDelete = [
+              path.join(resDir, 'drawable-v24/ic_launcher_foreground.xml'),
+              path.join(resDir, 'drawable/ic_launcher_foreground.xml'),
+            ];
+            for (const f of toDelete) {
+              if (fs.existsSync(f)) fs.unlinkSync(f);
+            }
+
+            // 2. Generate crisp PNG launcher & adaptive foreground icons for every Android density
+            const densities = [
+              { dir: 'mipmap-mdpi', legacy: 48, fg: 108 },
+              { dir: 'mipmap-hdpi', legacy: 72, fg: 162 },
+              { dir: 'mipmap-xhdpi', legacy: 96, fg: 216 },
+              { dir: 'mipmap-xxhdpi', legacy: 144, fg: 324 },
+              { dir: 'mipmap-xxxhdpi', legacy: 192, fg: 432 },
+            ];
+
+            for (const d of densities) {
+              const outDir = path.join(resDir, d.dir);
+              fs.mkdirSync(outDir, { recursive: true });
+
+              // Legacy & round icons (filled with #161616 background)
+              const legacyBuf = await sharp(srcIcon)
+                .resize(Math.round(d.legacy * 0.84), Math.round(d.legacy * 0.84), {
+                  fit: 'contain',
+                  background: { r: 22, g: 22, b: 22, alpha: 1 },
+                })
+                .extend({
+                  top: Math.floor((d.legacy - Math.round(d.legacy * 0.84)) / 2),
+                  bottom: Math.ceil((d.legacy - Math.round(d.legacy * 0.84)) / 2),
+                  left: Math.floor((d.legacy - Math.round(d.legacy * 0.84)) / 2),
+                  right: Math.ceil((d.legacy - Math.round(d.legacy * 0.84)) / 2),
+                  background: { r: 22, g: 22, b: 22, alpha: 1 },
+                })
+                .resize(d.legacy, d.legacy)
+                .png()
+                .toBuffer();
+
+              fs.writeFileSync(path.join(outDir, 'ic_launcher.png'), legacyBuf);
+              fs.writeFileSync(path.join(outDir, 'ic_launcher_round.png'), legacyBuf);
+
+              // Adaptive foreground icon (66% safe zone so circular/squircle masks never clip it)
+              const inner = Math.round(d.fg * 0.64);
+              const padTop = Math.floor((d.fg - inner) / 2);
+              const padBottom = d.fg - inner - padTop;
+              const padLeft = Math.floor((d.fg - inner) / 2);
+              const padRight = d.fg - inner - padLeft;
+
+              await sharp(srcIcon)
+                .resize(inner, inner, {
+                  fit: 'contain',
+                  background: { r: 0, g: 0, b: 0, alpha: 0 },
+                })
+                .extend({
+                  top: padTop,
+                  bottom: padBottom,
+                  left: padLeft,
+                  right: padRight,
+                  background: { r: 0, g: 0, b: 0, alpha: 0 },
+                })
+                .png()
+                .toFile(path.join(outDir, 'ic_launcher_foreground.png'));
+            }
+
+            // 3. Set dark #161616 adaptive icon background and point adaptive XML strictly to our PNGs
+            const bgColorXml = `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#161616</color>\n</resources>\n`;
+            fs.writeFileSync(path.join(resDir, 'values/ic_launcher_background.xml'), bgColorXml, 'utf8');
+
+            const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n`;
+            fs.mkdirSync(path.join(resDir, 'mipmap-anydpi-v26'), { recursive: true });
+            fs.writeFileSync(path.join(resDir, 'mipmap-anydpi-v26/ic_launcher.xml'), adaptiveXml, 'utf8');
+            fs.writeFileSync(path.join(resDir, 'mipmap-anydpi-v26/ic_launcher_round.xml'), adaptiveXml, 'utf8');
+
+            console.log('Custom SrkNotes V3 icons applied for all Android densities!');
+          }
+
+          run().catch((e) => { console.error(e); process.exit(1); });
+          ICON_EOF
 
       - name: Build Android APK
         run: |
