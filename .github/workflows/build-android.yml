@@ -1,0 +1,67 @@
+name: Build SrkNotes V3 Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install npm dependencies
+        run: npm install
+
+      - name: Allow selecting .srknotes files in Android File Picker
+        run: |
+          node -e "const fs=require('fs'); const p='src/WhiteboardApp.jsx'; fs.writeFileSync(p, fs.readFileSync(p,'utf8').replace('accept=\".srknotes,.json\"', 'accept=\"*/*\"'));"
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Wrap into Android project (Capacitor)
+        run: |
+          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.srknotes.v3",
+            "appName": "SrkNotes V3",
+            "webDir": "dist",
+            "android": {
+              "allowMixedContent": true
+            }
+          }
+          EOF
+          npx cap add android
+
+      - name: Build Android APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../SrkNotes-V3.apk
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SrkNotes-V3-Android-APK
+          path: SrkNotes-V3.apk
+          if-no-files-found: error
