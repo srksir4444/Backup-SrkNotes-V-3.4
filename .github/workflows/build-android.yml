@@ -1,4 +1,4 @@
-name: Build SrkNotes V3 Android APK
+name: Build SrkNotes V3.2 Android APK
 
 on:
   push:
