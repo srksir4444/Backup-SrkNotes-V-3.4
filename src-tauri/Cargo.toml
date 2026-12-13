@@ -1,0 +1,20 @@
+[package]
+name = "srknotes-v3"
+version = "3.0.0"
+description = "SrkNotes V3 Offline Infinite Canvas Whiteboard"
+authors = ["SRK"]
+edition = "2021"
+
+[lib]
+name = "srknotes_v3_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
