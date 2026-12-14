@@ -2136,8 +2136,11 @@ export default function App() {
   const [sections, setSections] = useState([]);
   const sectionsRef = useRef([]);
   const [pageOverviewOpen, setPageOverviewOpen] = useState(false);
-  const [draggedPageId, setDraggedPageId] = useState(null);
-  const [draggedSectionId, setDraggedSectionId] = useState(null);
+
+  // Pointer-based Drag & Drop state (works in Tauri Windows .exe, browsers, and mobile)
+  const [panelDrag, setPanelDrag] = useState(null);
+  const panelDragRef = useRef(null);
+  const suppressPageClickRef = useRef(0);
 
   const [theme, setTheme] = useState('dark-1');
   const [tool, setTool] = useState('draw');
@@ -2260,6 +2263,7 @@ export default function App() {
     showExportPromptRef.current = showExportPrompt;
     pieMenuRef.current = pieMenu;
     sectionsRef.current = sections;
+    panelDragRef.current = panelDrag;
     stateRef.current = {
       theme,
       tool,
@@ -2294,6 +2298,7 @@ export default function App() {
     showExportPrompt,
     pieMenu,
     sections,
+    panelDrag,
   ]);
 
   useEffect(() => {
@@ -2597,6 +2602,79 @@ export default function App() {
     [syncActivePageFromRefs, syncPagesUI]
   );
 
+  // Pointer-Based Drag & Drop for Pages & Sections (Tauri .exe + Browser + Mobile)
+  useEffect(() => {
+    if (!panelDrag) return;
+    const findDropTarget = (x, y, kind, sourceId) => {
+      const els = document.elementsFromPoint(x, y);
+      if (kind === 'page') {
+        for (const el of els) {
+          const pid = el.getAttribute?.('data-drop-page-id');
+          if (pid && pid !== sourceId) return { type: 'page', id: pid };
+        }
+        for (const el of els) {
+          const sid = el.getAttribute?.('data-drop-section-id');
+          if (sid) return { type: 'section', id: sid };
+          if (el.getAttribute?.('data-drop-ungrouped') === 'true')
+            return { type: 'ungrouped', id: null };
+        }
+      } else if (kind === 'section') {
+        for (const el of els) {
+          const sid = el.getAttribute?.('data-drop-section-id');
+          if (sid && sid !== sourceId) return { type: 'section', id: sid };
+        }
+      }
+      return null;
+    };
+    const onMove = e => {
+      const cur = panelDragRef.current;
+      if (!cur) return;
+      const isActive =
+        cur.active ||
+        Math.hypot(e.clientX - cur.startX, e.clientY - cur.startY) > 6;
+      const target = isActive
+        ? findDropTarget(e.clientX, e.clientY, cur.kind, cur.id)
+        : null;
+      setPanelDrag(prev =>
+        prev
+          ? {
+              ...prev,
+              curX: e.clientX,
+              curY: e.clientY,
+              active: isActive,
+              target,
+            }
+          : null
+      );
+    };
+    const onUp = () => {
+      const cur = panelDragRef.current;
+      setPanelDrag(null);
+      if (!cur || !cur.active) return;
+      suppressPageClickRef.current = performance.now();
+      if (!cur.target) return;
+      if (cur.kind === 'page') {
+        if (cur.target.type === 'page')
+          handleReorderPage(cur.id, cur.target.id);
+        else if (cur.target.type === 'section')
+          handleReorderPage(cur.id, null, cur.target.id);
+        else if (cur.target.type === 'ungrouped')
+          handleReorderPage(cur.id, null, null);
+      } else if (cur.kind === 'section' && cur.target.type === 'section') {
+        handleReorderSection(cur.id, cur.target.id);
+      }
+    };
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [Boolean(panelDrag), handleReorderPage, handleReorderSection]);
+  // --- END OF PART 1 ---
+  jsx;
   const registerRecentFile = useCallback(
     async ({ name, filePath = null, handle = null }) => {
       if (!filePath && !handle) return;
@@ -2977,7 +3055,6 @@ export default function App() {
     [showToast]
   );
 
-  // Pie Menu Open / Clockwise Fade-Out
   const clearPieTimers = useCallback(() => {
     if (pieSelectTimerRef.current) {
       clearTimeout(pieSelectTimerRef.current);
@@ -3053,7 +3130,6 @@ export default function App() {
   );
   useEffect(() => () => clearPieTimers(), [clearPieTimers]);
 
-  // Hamburger Menu Hover & Directional Helpers
   const clearHamburgerTimers = useCallback(() => {
     if (hamburgerOpenTimerRef.current) {
       clearTimeout(hamburgerOpenTimerRef.current);
@@ -3138,7 +3214,6 @@ export default function App() {
   }, [focusMode, clearHamburgerTimers]);
   useEffect(() => () => clearHamburgerTimers(), [clearHamburgerTimers]);
 
-  // Style Updates, Grouping & Text Editing
   const applyStyleToSelected = useCallback(
     patch => {
       if (!selectedIdsRef.current.size) return;
@@ -3424,7 +3499,6 @@ export default function App() {
     commitStrokes(next);
   }, [commitStrokes]);
 
-  // Image / PDF Import
   const addImageToCanvas = useCallback(
     (dataUrl, nw, nh, offIdx = 0) => {
       const cam = cameraRef.current,
@@ -3555,7 +3629,6 @@ export default function App() {
     [importImageFile, importPdfFile]
   );
 
-  // Multi-Page Save / Open / Section-Ordered Export (Stacked PNG & Multi-Page PDF)
   const buildBoardJson = useCallback(() => {
     syncActivePageFromRefs();
     const serializedPages = pagesRef.current.map(
@@ -3760,7 +3833,6 @@ export default function App() {
     [loadParsedBoard, showToast]
   );
 
-  // Build section-ordered export list (section order -> page order inside section -> ungrouped)
   const getOrderedExportPages = useCallback(() => {
     syncActivePageFromRefs();
     const allPages = pagesRef.current,
@@ -3783,20 +3855,19 @@ export default function App() {
         });
       });
     });
-    const ungrouped = allPages.filter(
-      p => !p.sectionId || !secs.some(s => s.id === p.sectionId)
-    );
-    ungrouped.forEach(page => {
-      ordered.push({
-        page,
-        isSectionStart: false,
-        sectionName: null,
-        sectionPageNum: 0,
-        sectionTotalPages: 0,
-        sectionNum: 0,
-        totalSections: nonEmptySecs.length,
+    allPages
+      .filter(p => !p.sectionId || !secs.some(s => s.id === p.sectionId))
+      .forEach(page => {
+        ordered.push({
+          page,
+          isSectionStart: false,
+          sectionName: null,
+          sectionPageNum: 0,
+          sectionTotalPages: 0,
+          sectionNum: 0,
+          totalSections: nonEmptySecs.length,
+        });
       });
-    });
     const total = ordered.length;
     return ordered.map((entry, idx) => ({
       ...entry,
@@ -3848,7 +3919,6 @@ export default function App() {
       tObj
     );
 
-    // Draw page content cleanly inside the middle area (zero overlap with header or footer)
     ctx.save();
     ctx.translate(
       bounds ? -bounds.minX + pad : 0,
@@ -3865,7 +3935,6 @@ export default function App() {
         drawStroke(ctx, s, stateRef.current.theme, imageCacheRef.current);
     ctx.restore();
 
-    // Big Section Header Banner on first page of each section
     if (topHeaderH > 0) {
       ctx.save();
       ctx.fillStyle = tObj.bg;
@@ -3895,7 +3964,6 @@ export default function App() {
       ctx.restore();
     }
 
-    // Bottom-right page numbering (and section page numbering) inside dedicated bottom margin
     ctx.save();
     ctx.fillStyle = inkColor;
     ctx.globalAlpha = 0.72;
@@ -3912,20 +3980,16 @@ export default function App() {
     return off;
   }, []);
 
-  // Export ALL ordered pages stacked vertically in ONE single PNG
   const handleExportPng = useCallback(async () => {
-    const ordered = getOrderedExportPages();
-    const baseCanvases = ordered.map(entry =>
-      renderExportPageCanvas(entry, 1.25)
-    );
-    const maxW = Math.max(...baseCanvases.map(c => c.width));
-    const rawTotalH = baseCanvases.reduce((acc, c) => acc + c.height, 0);
+    const ordered = getOrderedExportPages(),
+      baseCanvases = ordered.map(e => renderExportPageCanvas(e, 1.25));
+    const maxW = Math.max(...baseCanvases.map(c => c.width)),
+      rawTotalH = baseCanvases.reduce((acc, c) => acc + c.height, 0);
     const fitScale = Math.min(
       1,
       16000 / Math.max(1, rawTotalH),
       2400 / Math.max(1, maxW)
     );
-
     const master = document.createElement('canvas');
     master.width = Math.max(1, Math.round(maxW * fitScale));
     master.height = Math.max(1, Math.round(rawTotalH * fitScale));
@@ -3933,7 +3997,6 @@ export default function App() {
       tObj = CANVAS_THEMES[stateRef.current.theme] || CANVAS_THEMES['dark-1'];
     mCtx.fillStyle = tObj.bg;
     mCtx.fillRect(0, 0, master.width, master.height);
-
     let y = 0;
     baseCanvases.forEach((c, idx) => {
       const dw = Math.round(c.width * fitScale),
@@ -3954,7 +4017,6 @@ export default function App() {
       }
       y += dh;
     });
-
     const url = master.toDataURL('image/png'),
       tauri = getTauriApi();
     if (tauri?.dialog?.save && tauri?.fs?.writeFile) {
@@ -3978,11 +4040,10 @@ export default function App() {
     showToast(`Exported ${ordered.length}-page PNG`);
   }, [getOrderedExportPages, renderExportPageCanvas, showToast]);
 
-  // Export ALL ordered pages into a Multi-Page PDF
   const handleExportPdf = useCallback(async () => {
     const ordered = getOrderedExportPages();
-    const pageImages = ordered.map(entry => {
-      const c = renderExportPageCanvas(entry);
+    const pageImages = ordered.map(e => {
+      const c = renderExportPageCanvas(e);
       return {
         jpegUrl: c.toDataURL('image/jpeg', 0.92),
         width: c.width,
@@ -4026,7 +4087,6 @@ export default function App() {
     ),
     pieItemSize = Math.max(36, Math.min(44, Math.round(pieRadius * 0.44)));
 
-  // Radial Pie Menu: 200ms Delayed Selection on Threshold Bypass + Clockwise Fade-Out
   useEffect(() => {
     if (!pieMenu || pieMenu.closing) return;
     const selectThreshold = Math.round(pieRadius * 0.72);
@@ -4111,7 +4171,6 @@ export default function App() {
     closePieMenuClockwise,
   ]);
 
-  // 60 FPS Rendering Engine Loop
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -4519,7 +4578,6 @@ export default function App() {
     [clearHoldTimer, showToast]
   );
 
-  // Pointer, Wheel & Multi-Touch Handlers (Auto-closes Page Overview on writing/canvas click)
   const handlePointerDown = useCallback(
     e => {
       ctrlTapCandidateRef.current = false;
@@ -5361,7 +5419,6 @@ export default function App() {
     return () => window.removeEventListener('paste', onPaste);
   }, [importImageFile]);
 
-  // Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = e => {
       if (
@@ -5987,36 +6044,50 @@ export default function App() {
 
   const renderPageCard = (p, globalIdx) => {
     const isAct = globalIdx === activePageIdx;
+    const isBeingDragged =
+      panelDrag?.active && panelDrag.kind === 'page' && panelDrag.id === p.id;
+    const isDropOver =
+      panelDrag?.active &&
+      panelDrag.kind === 'page' &&
+      panelDrag.target?.type === 'page' &&
+      panelDrag.target.id === p.id;
     return (
       <div
         key={p.id}
-        draggable
-        onDragStart={e => {
+        data-drop-page-id={p.id}
+        onPointerDown={e => {
+          if (e.button !== 0 || e.target.closest('button, select, input'))
+            return;
           e.stopPropagation();
-          setDraggedSectionId(null);
-          setDraggedPageId(p.id);
-          e.dataTransfer.effectAllowed = 'move';
+          setPanelDrag({
+            kind: 'page',
+            id: p.id,
+            label: `${globalIdx + 1}. ${p.title || `Page ${globalIdx + 1}`}`,
+            startX: e.clientX,
+            startY: e.clientY,
+            curX: e.clientX,
+            curY: e.clientY,
+            active: false,
+            target: null,
+          });
         }}
-        onDragOver={e => e.preventDefault()}
-        onDrop={e => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (draggedPageId) {
-            handleReorderPage(draggedPageId, p.id);
-            setDraggedPageId(null);
-          }
+        onClick={() => {
+          if (performance.now() - suppressPageClickRef.current < 150) return;
+          switchToPage(globalIdx);
         }}
-        onDragEnd={() => setDraggedPageId(null)}
-        onClick={() => switchToPage(globalIdx)}
-        className={`group relative rounded-lg border p-1.5 cursor-pointer transition-all ${
-          isAct
+        className={`group relative rounded-lg border p-1.5 cursor-grab active:cursor-grabbing transition-all touch-none ${
+          isBeingDragged ? 'opacity-40 scale-95' : ''
+        } ${
+          isDropOver
+            ? 'border-amber-400 ring-2 ring-amber-400/70'
+            : isAct
             ? 'border-sky-400 ring-1 ring-sky-400/60'
             : isDark
             ? 'border-white/12 hover:border-white/30 bg-white/5'
             : 'border-slate-900/12 hover:border-slate-900/30 bg-slate-100/70'
         }`}
       >
-        <div className='w-full h-20 rounded overflow-hidden border border-black/15'>
+        <div className='w-full h-20 rounded overflow-hidden border border-black/15 pointer-events-none'>
           <PageThumbnail
             page={p}
             theme={theme}
@@ -6032,6 +6103,7 @@ export default function App() {
               <select
                 value={p.sectionId || ''}
                 onClick={e => e.stopPropagation()}
+                onPointerDown={e => e.stopPropagation()}
                 onChange={e =>
                   handleMovePageToSection(p.id, e.target.value || null)
                 }
@@ -6053,6 +6125,7 @@ export default function App() {
             <button
               type='button'
               title='Duplicate Page'
+              onPointerDown={e => e.stopPropagation()}
               onClick={e => {
                 e.stopPropagation();
                 handleDuplicatePage(globalIdx);
@@ -6068,6 +6141,7 @@ export default function App() {
             <button
               type='button'
               title='Delete Page'
+              onPointerDown={e => e.stopPropagation()}
               onClick={e => {
                 e.stopPropagation();
                 handleDeletePage(globalIdx);
@@ -6526,7 +6600,7 @@ export default function App() {
         </MacDock>
       )}
 
-      {/* Multi-Page Overview & Draggable Sections Panel */}
+      {/* Multi-Page Overview & Pointer-Draggable Sections Panel */}
       {!focusMode && pageOverviewOpen && (
         <div
           onPointerDown={e => e.stopPropagation()}
@@ -6589,31 +6663,23 @@ export default function App() {
               const secPages = pagesState
                 .map((p, idx) => ({ p, idx }))
                 .filter(({ p }) => p.sectionId === sec.id);
+              const isSecDragging =
+                panelDrag?.active &&
+                panelDrag.kind === 'section' &&
+                panelDrag.id === sec.id;
+              const isSecDropTarget =
+                panelDrag?.active &&
+                panelDrag.target?.type === 'section' &&
+                panelDrag.target.id === sec.id;
               return (
                 <div
                   key={sec.id}
-                  draggable
-                  onDragStart={e => {
-                    setDraggedPageId(null);
-                    setDraggedSectionId(sec.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                  }}
-                  onDragEnd={() => setDraggedSectionId(null)}
-                  onDragOver={e => e.preventDefault()}
-                  onDrop={e => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (draggedSectionId && draggedSectionId !== sec.id) {
-                      handleReorderSection(draggedSectionId, sec.id);
-                      setDraggedSectionId(null);
-                    } else if (draggedPageId) {
-                      handleReorderPage(draggedPageId, null, sec.id);
-                      setDraggedPageId(null);
-                    }
-                  }}
-                  className={`rounded-lg border p-2 transition-colors ${
-                    draggedSectionId === sec.id
-                      ? 'opacity-60 border-amber-400'
+                  data-drop-section-id={sec.id}
+                  className={`rounded-lg border p-2 transition-all ${
+                    isSecDragging ? 'opacity-45' : ''
+                  } ${
+                    isSecDropTarget
+                      ? 'border-amber-400 ring-2 ring-amber-400/60 bg-amber-500/10'
                       : isDark
                       ? 'border-white/10 bg-white/[0.03]'
                       : 'border-slate-900/10 bg-slate-50/80'
@@ -6622,7 +6688,22 @@ export default function App() {
                   <div className='flex items-center justify-between gap-1.5 mb-1.5'>
                     <span
                       title='Drag to reorder section'
-                      className='text-[11px] opacity-45 hover:opacity-90 cursor-grab active:cursor-grabbing select-none'
+                      onPointerDown={e => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        setPanelDrag({
+                          kind: 'section',
+                          id: sec.id,
+                          label: sec.name,
+                          startX: e.clientX,
+                          startY: e.clientY,
+                          curX: e.clientX,
+                          curY: e.clientY,
+                          active: false,
+                          target: null,
+                        });
+                      }}
+                      className='text-[12px] opacity-55 hover:opacity-100 cursor-grab active:cursor-grabbing select-none px-1 touch-none'
                     >
                       ⋮⋮
                     </span>
@@ -6667,31 +6748,55 @@ export default function App() {
                 </div>
               );
             })}
+
             <div
-              onDragOver={e => e.preventDefault()}
-              onDrop={e => {
-                e.preventDefault();
-                if (draggedPageId) {
-                  handleReorderPage(draggedPageId, null, null);
-                  setDraggedPageId(null);
-                }
-              }}
+              data-drop-ungrouped='true'
+              className={`rounded-lg p-1.5 transition-all ${
+                panelDrag?.active && panelDrag.target?.type === 'ungrouped'
+                  ? 'ring-2 ring-sky-400/70 bg-sky-500/10'
+                  : ''
+              }`}
             >
               {sections.length > 0 && (
                 <div className='text-[10px] font-semibold opacity-55 mb-1.5 px-0.5'>
                   Ungrouped Pages
                 </div>
               )}
-              <div className='grid grid-cols-2 gap-1.5'>
-                {pagesState.map((p, idx) =>
-                  !p.sectionId ? renderPageCard(p, idx) : null
-                )}
-              </div>
+              {pagesState.some(p => !p.sectionId) ? (
+                <div className='grid grid-cols-2 gap-1.5'>
+                  {pagesState.map((p, idx) =>
+                    !p.sectionId ? renderPageCard(p, idx) : null
+                  )}
+                </div>
+              ) : sections.length > 0 ? (
+                <div className='text-[10px] opacity-45 text-center py-2 border border-dashed rounded border-current/20'>
+                  Drop here to remove from section
+                </div>
+              ) : null}
             </div>
           </div>
           <div className='text-[9px] opacity-45 text-center'>
             Drag pages or sections (⋮⋮) to reorder
           </div>
+        </div>
+      )}
+
+      {/* Floating Drag Ghost Pill for Page / Section Reordering */}
+      {panelDrag?.active && (
+        <div
+          className={`fixed z-50 pointer-events-none px-2.5 py-1 rounded-lg text-[11px] font-semibold border shadow-xl ${
+            isDark
+              ? 'bg-[#1c1c1e]/95 border-sky-400/70 text-white'
+              : 'bg-white/95 border-sky-600/70 text-slate-900'
+          }`}
+          style={{
+            left: `${panelDrag.curX + 12}px`,
+            top: `${panelDrag.curY + 12}px`,
+          }}
+        >
+          {panelDrag.kind === 'section'
+            ? `Section: ${panelDrag.label}`
+            : panelDrag.label}
         </div>
       )}
 
@@ -7009,7 +7114,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Unified Export Format Prompt (Ctrl + E) */}
       {showExportPrompt && (
         <div
           onClick={() => setShowExportPrompt(false)}
