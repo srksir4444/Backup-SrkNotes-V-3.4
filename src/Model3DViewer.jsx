@@ -1,10 +1,31 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
-function createSceneWithModel(objText, colorHex, wireframe = false) {
-  const scene = new THREE.Scene();
+export function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(
+      null,
+      bytes.subarray(i, i + chunkSize)
+    );
+  }
+  return btoa(binary);
+}
 
+export function base64ToArrayBuffer(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function addStudioLights(scene) {
   // Multi-point studio lighting so 3D geometry always has crisp depth & shading
   const ambient = new THREE.AmbientLight(0xffffff, 0.32);
   scene.add(ambient);
@@ -20,6 +41,59 @@ function createSceneWithModel(objText, colorHex, wireframe = false) {
   const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.55);
   rimLight.position.set(-5, -3, -4);
   scene.add(rimLight);
+}
+
+function applySharedMaterial(root, material) {
+  root.traverse((child) => {
+    if (child.isMesh) {
+      if (child.geometry && !child.geometry.attributes.normal) {
+        child.geometry.computeVertexNormals();
+      }
+      // Dispose any embedded GLB materials/textures so GPU memory stays clean
+      const oldMats = Array.isArray(child.material)
+        ? child.material
+        : child.material
+        ? [child.material]
+        : [];
+      for (const m of oldMats) {
+        if (m && m !== material) {
+          for (const key of Object.keys(m)) {
+            const val = m[key];
+            if (val && typeof val === 'object' && val.isTexture) {
+              val.dispose();
+            }
+          }
+          m.dispose?.();
+        }
+      }
+      child.material = material;
+    }
+  });
+}
+
+function normalizeAndWrap(root) {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  const normGroup = new THREE.Group();
+  normGroup.add(root);
+
+  if (!box.isEmpty()) {
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z) || 1;
+    const scale = 2.0 / maxDim;
+    normGroup.scale.setScalar(scale);
+    normGroup.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
+  }
+
+  const pivot = new THREE.Group();
+  pivot.add(normGroup);
+  return pivot;
+}
+
+function createSceneWithObj(objText, colorHex, wireframe = false) {
+  const scene = new THREE.Scene();
+  addStudioLights(scene);
 
   const loader = new OBJLoader();
   const root = loader.parse(objText);
@@ -32,32 +106,99 @@ function createSceneWithModel(objText, colorHex, wireframe = false) {
     side: THREE.DoubleSide,
   });
 
-  root.traverse((child) => {
-    if (child.isMesh) {
-      if (child.geometry && !child.geometry.attributes.normal) {
-        child.geometry.computeVertexNormals();
-      }
-      child.material = material;
-    }
-  });
-
-  // Normalize scale and center model at origin
-  const box = new THREE.Box3().setFromObject(root);
-  const center = box.getCenter(new THREE.Vector3());
-  const size = box.getSize(new THREE.Vector3());
-  const maxDim = Math.max(size.x, size.y, size.z) || 1;
-  const scale = 2.0 / maxDim;
-  root.scale.setScalar(scale);
-  root.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
-
-  const pivot = new THREE.Group();
-  pivot.add(root);
+  applySharedMaterial(root, material);
+  const pivot = normalizeAndWrap(root);
   scene.add(pivot);
 
-  return { scene, pivot, root, material };
+  return {
+    scene,
+    pivot,
+    root,
+    material,
+    mixer: null,
+    hasAnimations: false,
+    duration: 0,
+  };
 }
 
-function disposeSceneResources(root, material) {
+function setMixerToTime(mixer, time, duration) {
+  if (!mixer || duration <= 0) return;
+  const clamped =
+    time >= duration
+      ? Math.max(0, duration - 0.001)
+      : Math.max(0, time);
+  mixer.setTime(clamped);
+}
+
+function createSceneWithGlb(glbBuffer, colorHex, wireframe = false, initialTime = 0) {
+  return new Promise((resolve, reject) => {
+    const loader = new GLTFLoader();
+    loader.parse(
+      glbBuffer,
+      '',
+      (gltf) => {
+        const scene = new THREE.Scene();
+        addStudioLights(scene);
+
+        const root = gltf.scene || (gltf.scenes && gltf.scenes[0]) || new THREE.Group();
+        const material = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(colorHex || '#ffc034'),
+          roughness: 0.42,
+          metalness: 0.12,
+          wireframe: Boolean(wireframe),
+          side: THREE.DoubleSide,
+        });
+
+        applySharedMaterial(root, material);
+
+        const animations = Array.isArray(gltf.animations) ? gltf.animations : [];
+        const duration = animations.reduce(
+          (maxD, clip) => Math.max(maxD, clip.duration || 0),
+          0
+        );
+        const hasAnimations = animations.length > 0 && duration > 0.0001;
+
+        let mixer = null;
+        if (hasAnimations) {
+          mixer = new THREE.AnimationMixer(root);
+          for (const clip of animations) {
+            const action = mixer.clipAction(clip);
+            action.setLoop(THREE.LoopRepeat, Infinity);
+            action.play();
+          }
+          // Evaluate frame 0 before measuring bounds so animated rest poses frame cleanly
+          mixer.setTime(0);
+        }
+
+        const pivot = normalizeAndWrap(root);
+        scene.add(pivot);
+
+        if (hasAnimations && initialTime > 0) {
+          setMixerToTime(mixer, initialTime, duration);
+        }
+
+        resolve({
+          scene,
+          pivot,
+          root,
+          material,
+          mixer,
+          hasAnimations,
+          duration,
+        });
+      },
+      (err) => reject(err || new Error('Failed to parse GLB'))
+    );
+  });
+}
+
+function disposeSceneResources(root, material, mixer = null) {
+  if (mixer) {
+    try {
+      mixer.stopAllAction();
+      if (root) mixer.uncacheRoot(root);
+    } catch {}
+  }
   if (root) {
     root.traverse((child) => {
       if (child.isMesh && child.geometry) {
@@ -96,6 +237,7 @@ function getSnapshotRenderer(width, height) {
   return _snapshotRenderer;
 }
 
+// Synchronous OBJ snapshot helper (preserved for full backward compatibility)
 export function renderObjToSnapshot(
   objText,
   colorHex = '#ffc034',
@@ -107,7 +249,7 @@ export function renderObjToSnapshot(
   const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
   positionCamera(camera, orbitState);
 
-  const { scene, root, material } = createSceneWithModel(
+  const { scene, root, material } = createSceneWithObj(
     objText,
     colorHex,
     orbitState?.wireframe
@@ -120,12 +262,60 @@ export function renderObjToSnapshot(
   return dataUrl;
 }
 
+// Unified async snapshot helper for both OBJ and GLB (supports exact animation timestamp)
+export async function renderModelToSnapshot(
+  modelSource,
+  colorHex = '#ffc034',
+  orbitState = { theta: 0.65, phi: 1.15, distance: 3.4, wireframe: false },
+  animTime = 0,
+  width = 512,
+  height = 512
+) {
+  const isGlb =
+    modelSource?.format === 'glb' ||
+    Boolean(modelSource?.glbBase64 || modelSource?.glbBuffer);
+
+  let built;
+  if (isGlb) {
+    const buffer =
+      modelSource.glbBuffer ||
+      base64ToArrayBuffer(modelSource.glbBase64 || '');
+    built = await createSceneWithGlb(
+      buffer,
+      colorHex,
+      orbitState?.wireframe,
+      animTime
+    );
+  } else {
+    built = createSceneWithObj(
+      modelSource?.objText || '',
+      colorHex,
+      orbitState?.wireframe
+    );
+  }
+
+  const renderer = getSnapshotRenderer(width, height);
+  const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
+  positionCamera(camera, orbitState);
+  renderer.clear();
+  renderer.render(built.scene, camera);
+  const dataUrl = renderer.domElement.toDataURL('image/png');
+
+  disposeSceneResources(built.root, built.material, built.mixer);
+  return {
+    dataUrl,
+    hasAnimations: built.hasAnimations,
+    duration: built.duration,
+  };
+}
+
 export default function Model3DViewer({
   item,
   screenRect,
   colorHex,
   isDark,
   autoSpin = false,
+  initialAutoPlayAnim = false,
   onToggleSpin,
   onCommit,
 }) {
@@ -137,7 +327,22 @@ export default function Model3DViewer({
     wireframe: Boolean(item.orbitState?.wireframe),
   });
   const [wireframe, setWireframe] = useState(Boolean(item.orbitState?.wireframe));
+  const [isLoading, setIsLoading] = useState(item.format === 'glb');
+
+  // Keyframe animation state (for GLB files with animations)
+  const [hasAnim, setHasAnim] = useState(Boolean(item.animState?.hasAnimations));
+  const [animDuration, setAnimDuration] = useState(item.animState?.duration || 0);
+  const [animPlaying, setAnimPlaying] = useState(Boolean(initialAutoPlayAnim));
+  const [animUiTime, setAnimUiTime] = useState(item.animState?.time || 0);
+
+  const animPlayingRef = useRef(Boolean(initialAutoPlayAnim));
+  const animTimeRef = useRef(item.animState?.time || 0);
+  const animDurationRef = useRef(item.animState?.duration || 0);
+  const hasAnimRef = useRef(Boolean(item.animState?.hasAnimations));
+  const scrubbingRef = useRef(false);
+
   const autoSpinRef = useRef(autoSpin);
+  const colorHexRef = useRef(colorHex);
   const pointersRef = useRef(new Map());
   const pinchDistRef = useRef(null);
   const lastPtrRef = useRef({ x: 0, y: 0 });
@@ -147,6 +352,14 @@ export default function Model3DViewer({
   useEffect(() => {
     autoSpinRef.current = autoSpin;
   }, [autoSpin]);
+
+  useEffect(() => {
+    animPlayingRef.current = animPlaying;
+  }, [animPlaying]);
+
+  useEffect(() => {
+    colorHexRef.current = colorHex;
+  }, [colorHex]);
 
   useEffect(() => {
     const host = mountRef.current;
@@ -175,48 +388,142 @@ export default function Model3DViewer({
     host.appendChild(renderer.domElement);
 
     const camera = new THREE.PerspectiveCamera(40, w / h, 0.1, 100);
-    const { scene, root, material } = createSceneWithModel(
-      item.objText,
-      colorHex,
-      orbitRef.current.wireframe
-    );
-
-    const renderNow = () => {
-      positionCamera(camera, orbitRef.current);
-      renderer.render(scene, camera);
-    };
-    renderNow();
-
-    engineRef.current = { renderer, camera, scene, root, material, renderNow };
-
+    let cancelled = false;
     let rafId = null;
-    let lastTime = performance.now();
-    const SPIN_RAD_PER_SEC = (Math.PI * 2) / 6; // 360 degrees in 6 seconds
+    let builtScene = null;
 
-    const loop = (now) => {
-      rafId = requestAnimationFrame(loop);
-      const dt = Math.min(0.05, (now - lastTime) / 1000);
-      lastTime = now;
-      if (autoSpinRef.current && pointersRef.current.size === 0) {
-        orbitRef.current.theta += SPIN_RAD_PER_SEC * dt;
-        renderNow();
+    const startEngine = (built) => {
+      if (cancelled) {
+        disposeSceneResources(built.root, built.material, built.mixer);
+        return;
       }
+      builtScene = built;
+      setIsLoading(false);
+
+      hasAnimRef.current = built.hasAnimations;
+      animDurationRef.current = built.duration;
+      setHasAnim(built.hasAnimations);
+      setAnimDuration(built.duration);
+
+      if (built.hasAnimations) {
+        const clampedStart =
+          built.duration > 0
+            ? Math.max(0, Math.min(built.duration, animTimeRef.current))
+            : 0;
+        animTimeRef.current = clampedStart;
+        setAnimUiTime(clampedStart);
+        setMixerToTime(built.mixer, clampedStart, built.duration);
+      } else {
+        animPlayingRef.current = false;
+        setAnimPlaying(false);
+      }
+
+      const renderNow = () => {
+        positionCamera(camera, orbitRef.current);
+        renderer.render(built.scene, camera);
+      };
+      renderNow();
+
+      engineRef.current = {
+        renderer,
+        camera,
+        scene: built.scene,
+        root: built.root,
+        material: built.material,
+        mixer: built.mixer,
+        hasAnimations: built.hasAnimations,
+        duration: built.duration,
+        renderNow,
+      };
+
+      let lastTime = performance.now();
+      let lastUiSync = lastTime;
+      const SPIN_RAD_PER_SEC = (Math.PI * 2) / 6; // 360 degrees in 6 seconds
+
+      const loop = (now) => {
+        rafId = requestAnimationFrame(loop);
+        const dt = Math.min(0.05, (now - lastTime) / 1000);
+        lastTime = now;
+
+        let dirty = false;
+
+        if (autoSpinRef.current && pointersRef.current.size === 0) {
+          orbitRef.current.theta += SPIN_RAD_PER_SEC * dt;
+          dirty = true;
+        }
+
+        if (
+          animPlayingRef.current &&
+          built.mixer &&
+          built.duration > 0 &&
+          !scrubbingRef.current
+        ) {
+          animTimeRef.current = (animTimeRef.current + dt) % built.duration;
+          setMixerToTime(built.mixer, animTimeRef.current, built.duration);
+          dirty = true;
+
+          if (now - lastUiSync >= 40) {
+            lastUiSync = now;
+            setAnimUiTime(animTimeRef.current);
+          }
+        }
+
+        if (dirty) {
+          renderNow();
+        }
+      };
+      rafId = requestAnimationFrame(loop);
     };
-    rafId = requestAnimationFrame(loop);
+
+    if (item.format === 'glb' && item.glbBase64) {
+      setIsLoading(true);
+      try {
+        const buffer = base64ToArrayBuffer(item.glbBase64);
+        createSceneWithGlb(
+          buffer,
+          colorHexRef.current,
+          orbitRef.current.wireframe,
+          animTimeRef.current
+        )
+          .then(startEngine)
+          .catch(() => {
+            if (!cancelled) setIsLoading(false);
+          });
+      } catch {
+        setIsLoading(false);
+      }
+    } else {
+      setIsLoading(false);
+      try {
+        const built = createSceneWithObj(
+          item.objText || '',
+          colorHexRef.current,
+          orbitRef.current.wireframe
+        );
+        startEngine(built);
+      } catch {}
+    }
 
     return () => {
+      cancelled = true;
       if (rafId) cancelAnimationFrame(rafId);
       engineRef.current = null;
-      disposeSceneResources(root, material);
+      if (builtScene) {
+        disposeSceneResources(
+          builtScene.root,
+          builtScene.material,
+          builtScene.mixer
+        );
+      }
       renderer.dispose();
       try {
         renderer.forceContextLoss();
       } catch {}
       host.innerHTML = '';
     };
-  }, [item.id, item.objText, screenRect.w, screenRect.h]);
+  }, [item.id, item.format, item.objText, item.glbBase64, screenRect.w, screenRect.h]);
 
-  // Live color updates while orbiting or spinning
+  // Live color updates while orbiting, spinning, or playing animation
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -233,6 +540,18 @@ export default function Model3DViewer({
     eng.renderNow();
   }, [wireframe]);
 
+  const handleScrubChange = (nextTime) => {
+    const dur = animDurationRef.current;
+    const clamped = Math.max(0, Math.min(dur, nextTime));
+    animTimeRef.current = clamped;
+    setAnimUiTime(clamped);
+    const eng = engineRef.current;
+    if (eng?.mixer && dur > 0) {
+      setMixerToTime(eng.mixer, clamped, dur);
+      eng.renderNow();
+    }
+  };
+
   const finishAndCommit = () => {
     const eng = engineRef.current;
     let snap = item.src;
@@ -240,11 +559,18 @@ export default function Model3DViewer({
       eng.renderNow();
       snap = eng.renderer.domElement.toDataURL('image/png');
     }
-    onCommit(item.id, snap, { ...orbitRef.current });
+    const nextAnimState = hasAnimRef.current
+      ? {
+          hasAnimations: true,
+          duration: animDurationRef.current,
+          time: animTimeRef.current,
+        }
+      : item.animState;
+    onCommit(item.id, snap, { ...orbitRef.current }, nextAnimState);
   };
   finishCommitRef.current = finishAndCommit;
 
-  // Escape always calls the latest commit handler (preserves live color/wireframe/orbit changes)
+  // Escape always calls the latest commit handler (preserves live color/wireframe/orbit/frame)
   useEffect(() => {
     const onKey = (e) => {
       if (e.key === 'Escape') {
@@ -335,8 +661,15 @@ export default function Model3DViewer({
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
   const boxW = Math.max(80, screenRect.w);
   const boxH = Math.max(80, screenRect.h);
-  const ctrlLeft = Math.max(10, Math.min(vw - 116, screenRect.x + boxW + 12));
-  const ctrlTop = Math.max(56, Math.min(vh - 135, screenRect.y));
+  const ctrlLeft = Math.max(10, Math.min(vw - 124, screenRect.x + boxW + 12));
+  const ctrlTop = Math.max(56, Math.min(vh - (hasAnim ? 175 : 135), screenRect.y));
+
+  const scrubW = Math.max(170, Math.min(boxW, vw - 24));
+  const scrubLeft = Math.max(
+    12,
+    Math.min(vw - scrubW - 12, screenRect.x + (boxW - scrubW) * 0.5)
+  );
+  const scrubTop = Math.max(56, Math.min(vh - 46, screenRect.y + boxH + 10));
 
   const btnCls = `px-2 py-1.5 rounded-lg text-[11px] font-semibold border backdrop-blur-md transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
     isDark
@@ -372,6 +705,19 @@ export default function Model3DViewer({
         className="fixed z-[25] rounded-lg border-2 border-sky-400/80 cursor-grab active:cursor-grabbing touch-none"
       >
         <div ref={mountRef} className="w-full h-full pointer-events-none" />
+        {isLoading && (
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <span
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold ${
+                isDark
+                  ? 'bg-neutral-900/85 text-white/90'
+                  : 'bg-white/90 text-slate-800'
+              }`}
+            >
+              Loading 3D...
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Side Control Strip */}
@@ -383,6 +729,19 @@ export default function Model3DViewer({
         }}
         className="fixed z-[25] flex flex-col gap-1.5"
       >
+        {hasAnim && (
+          <button
+            type="button"
+            onClick={() => setAnimPlaying((p) => !p)}
+            className={`${btnCls} ${
+              animPlaying ? 'border-emerald-400 text-emerald-400' : ''
+            }`}
+            title="Play / Pause Keyframe Animation"
+          >
+            <span>{animPlaying ? '⏸ Pause Anim' : '▶ Play Anim'}</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => onToggleSpin?.()}
@@ -391,7 +750,7 @@ export default function Model3DViewer({
           }`}
           title="Play / Stop 360° Spin (6s)"
         >
-          <span>{autoSpin ? '⏹ Stop' : '▶ Spin 360°'}</span>
+          <span>{autoSpin ? '⏹ Stop Spin' : '▶ Spin 360°'}</span>
         </button>
 
         <button
@@ -413,6 +772,47 @@ export default function Model3DViewer({
           ✓ Done
         </button>
       </div>
+
+      {/* Compact Timeline Scrubber (only shown for animated GLB models) */}
+      {hasAnim && animDuration > 0 && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            left: `${scrubLeft}px`,
+            top: `${scrubTop}px`,
+            width: `${scrubW}px`,
+          }}
+          className={`fixed z-[25] flex items-center gap-2 px-2.5 py-1.5 rounded-lg border backdrop-blur-md ${
+            isDark
+              ? 'bg-[#1c1c1e]/92 border-white/15 text-white'
+              : 'bg-white/95 border-slate-900/15 text-slate-800'
+          }`}
+        >
+          <input
+            type="range"
+            min={0}
+            max={animDuration}
+            step={0.01}
+            value={Math.min(animDuration, Math.max(0, animUiTime))}
+            onPointerDown={() => {
+              scrubbingRef.current = true;
+              setAnimPlaying(false);
+            }}
+            onPointerUp={() => {
+              scrubbingRef.current = false;
+            }}
+            onPointerCancel={() => {
+              scrubbingRef.current = false;
+            }}
+            onChange={(e) => handleScrubChange(parseFloat(e.target.value))}
+            className="flex-1 h-1.5 accent-emerald-400 cursor-pointer"
+            title="Scrub Animation Timeline"
+          />
+          <span className="text-[10px] font-semibold tabular-nums opacity-80 whitespace-nowrap">
+            {animUiTime.toFixed(1)}s / {animDuration.toFixed(1)}s
+          </span>
+        </div>
+      )}
     </>
   );
 }
