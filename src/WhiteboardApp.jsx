@@ -1,3 +1,6 @@
+Here is the complete, fixed `WhiteboardApp.jsx`:
+
+```jsx
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import Model3DViewer, { renderObjToSnapshot } from './Model3DViewer';
 
@@ -550,6 +553,7 @@ class AppErrorBoundary extends React.Component {
     return this.props.children;
   }
 }
+
 function WhiteboardCanvas() {
   const canvasRef = useRef(null), fileInputRef = useRef(null), mediaInputRef = useRef(null);
   const fileHandleRef = useRef(null), tauriFilePathRef = useRef(null);
@@ -587,12 +591,11 @@ function WhiteboardCanvas() {
   const [showExportPrompt, setShowExportPrompt] = useState(false);
   const [recentFiles, setRecentFiles] = useState([]);
   const [editingText, setEditingText] = useState(null);
-  
+
   const [editingModel, setEditingModel] = useState(null);
   const [selectedModelId, setSelectedModelId] = useState(null);
   const [modelAutoSpin, setModelAutoSpin] = useState(false);
   const lastModelClickRef = useRef({ id: null, time: 0 });
-
 
   const [hamburgerOpen, setHamburgerOpen] = useState(false);
   const [hamburgerAnchor, setHamburgerAnchor] = useState(null);
@@ -624,18 +627,17 @@ function WhiteboardCanvas() {
   const activePointersRef = useRef(new Map()), pinchStateRef = useRef(null);
   const imageCacheRef = useRef(new Map()), needsRenderRef = useRef(true), toastTimerRef = useRef(null);
 
-  const stateRef = useRef({ theme, tool, colorId, toolColors, strokeSize, dashStyle, fillMode, gridMode, dockPosition, isSpacePressed, focusMode, editingTextId: null });
+  const stateRef = useRef({ theme, tool, colorId, toolColors, strokeSize, dashStyle, fillMode, gridMode, dockPosition, isSpacePressed, focusMode, editingTextId: null, editingModelId: null });
 
   useEffect(() => {
     editingTextRef.current = editingText; showStartModalRef.current = showStartModal; showNewBoardPromptRef.current = showNewBoardPrompt; showExportPromptRef.current = showExportPrompt;
     pieMenuRef.current = pieMenu; sectionsRef.current = sections; panelDragRef.current = panelDrag;
-    
+
     stateRef.current = { theme, tool, colorId, toolColors, strokeSize, dashStyle, fillMode, gridMode, dockPosition, isSpacePressed, focusMode, editingTextId: editingText && !editingText.isNew ? editingText.id : null, editingModelId: editingModel ? editingModel.id : null };
     if (tool !== 'insert-space') insertSpaceHoverYRef.current = null;
     needsRenderRef.current = true;
   }, [theme, tool, colorId, toolColors, strokeSize, dashStyle, fillMode, gridMode, dockPosition, isSpacePressed, focusMode, editingText, editingModel, showStartModal, showNewBoardPrompt, showExportPrompt, pieMenu, sections, panelDrag]);
 
-    
   useEffect(() => {
     const onMove = (e) => {
       lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
@@ -686,7 +688,7 @@ function WhiteboardCanvas() {
     cameraRef.current = p.camera ? { ...p.camera } : { x: 0, y: 0, zoom: DEFAULT_ZOOM };
     historyRef.current = p.history || { past: [], future: [] };
     selectedIdsRef.current.clear(); pivotRef.current = null; activeStrokeRef.current = null; lassoRef.current = null;
-    setEditingText(null); syncPagesUI(); syncFlags(); needsRenderRef.current = true;
+    setEditingText(null); setEditingModel(null); setModelAutoSpin(false); syncPagesUI(); syncFlags(); needsRenderRef.current = true;
   }, [ensureImageLoaded, syncActivePageFromRefs, syncFlags, syncPagesUI]);
 
   const handleAddBlankPage = useCallback(() => {
@@ -852,6 +854,7 @@ function WhiteboardCanvas() {
     pagesRef.current = loadedPages; activePageIdxRef.current = startIdx;
     strokesRef.current = loadedPages[startIdx].strokes; cameraRef.current = { ...loadedPages[startIdx].camera }; historyRef.current = loadedPages[startIdx].history;
     selectedIdsRef.current.clear(); pivotRef.current = null;
+    setEditingModel(null); setModelAutoSpin(false);
     currentBoardIdRef.current = makeId(); currentBoardNameRef.current = displayName || 'Untitled';
     isDirtyRef.current = false; setShowStartModal(false); syncPagesUI();
     if (autoFit) handleZoomFit(); else { syncFlags(); needsRenderRef.current = true; }
@@ -886,6 +889,7 @@ function WhiteboardCanvas() {
     pagesRef.current = [first]; activePageIdxRef.current = 0; setSections([]); sectionsRef.current = [];
     strokesRef.current = first.strokes; historyRef.current = first.history; cameraRef.current = { ...first.camera };
     selectedIdsRef.current.clear(); pivotRef.current = null; isDirtyRef.current = false; setPageOverviewOpen(false);
+    setEditingModel(null); setModelAutoSpin(false);
     syncPagesUI(); syncFlags(); needsRenderRef.current = true;
   }, [syncFlags, syncPagesUI]);
 
@@ -962,9 +966,8 @@ function WhiteboardCanvas() {
   useEffect(() => () => clearHamburgerTimers(), [clearHamburgerTimers]);
 
   const applyStyleToSelected = useCallback((patch) => {
-    if (!selectedIdsRef.current.size) return; let changed = false;
-      const applyStyleToSelected = useCallback((patch) => {
-    if (!selectedIdsRef.current.size) return; let changed = false;
+    if (!selectedIdsRef.current.size) return;
+    let changed = false;
     const updated = strokesRef.current.map((s) => {
       if (!selectedIdsRef.current.has(s.id) || s.type === 'image') return s;
       if (s.type === 'model3d') {
@@ -976,13 +979,33 @@ function WhiteboardCanvas() {
         ensureImageLoaded(n);
         return n;
       }
-      if (s.type === 'text') { const tp = {}; if (patch.colorId !== undefined) tp.colorId = patch.colorId; if (patch.size !== undefined) tp.fontSize = strokeSizeToFontSize(patch.size); if (!Object.keys(tp).length) return s; changed = true; const n = { ...s, ...tp }; n.bounds = computeBounds(n); return n; }
-      if (s.type === 'coord-grid') { const gp = {}; if (patch.colorId !== undefined) gp.colorId = patch.colorId; if (patch.size !== undefined) gp.size = patch.size; if (!Object.keys(gp).length) return s; changed = true; const n = { ...s, ...gp }; n.bounds = computeBounds(n); return n; }
-      changed = true; const n = { ...s, ...patch }; n.bounds = computeBounds(n); return n;
+      if (s.type === 'text') {
+        const tp = {};
+        if (patch.colorId !== undefined) tp.colorId = patch.colorId;
+        if (patch.size !== undefined) tp.fontSize = strokeSizeToFontSize(patch.size);
+        if (!Object.keys(tp).length) return s;
+        changed = true;
+        const n = { ...s, ...tp };
+        n.bounds = computeBounds(n);
+        return n;
+      }
+      if (s.type === 'coord-grid') {
+        const gp = {};
+        if (patch.colorId !== undefined) gp.colorId = patch.colorId;
+        if (patch.size !== undefined) gp.size = patch.size;
+        if (!Object.keys(gp).length) return s;
+        changed = true;
+        const n = { ...s, ...gp };
+        n.bounds = computeBounds(n);
+        return n;
+      }
+      changed = true;
+      const n = { ...s, ...patch };
+      n.bounds = computeBounds(n);
+      return n;
     });
     if (changed) commitStrokes(updated);
   }, [commitStrokes, ensureImageLoaded]);
-
 
   const handleGroupSelected = useCallback(() => {
     const sel = selectedIdsRef.current; if (!sel.size) return;
@@ -1050,7 +1073,48 @@ function WhiteboardCanvas() {
       if (newItems.length) { commitStrokes([...strokesRef.current, ...newItems]); showToast(`Imported ${newItems.length} PDF page(s)`); }
     } catch { showToast('PDF import failed'); }
   }, [commitStrokes, ensureImageLoaded, screenToWorld, showToast]);
-  const importObjFile = useCallback(async (file) => {     try {       showToast('Loading 3D Model...');       const objText = await file.text();       const rawColId = stateRef.current.toolColors.draw || 'ink'; const colId = rawColId === 'ink' ? 'yellow' : rawColId;       const colorHex = getAdaptiveColor(colId, stateRef.current.theme);       const orbitState = { theta: 0.65, phi: 1.15, distance: 3.4, wireframe: false };       const snapshotUrl = renderObjToSnapshot(objText, colorHex, orbitState, 512, 512);       const cam = cameraRef.current;       const size = (Math.min(window.innerWidth, window.innerHeight) * 0.45) / cam.zoom;       const center = screenToWorld(window.innerWidth * 0.5, window.innerHeight * 0.5);       const item = { id: makeId(), type: 'model3d', name: file.name || 'model.obj', objText, colorId: colId, orbitState, src: snapshotUrl, x: center.x - size * 0.5, y: center.y - size * 0.5, w: size, h: size, rotation: 0 };       item.bounds = computeBounds(item);       ensureImageLoaded(item);       commitStrokes([...strokesRef.current, item]);       selectedIdsRef.current = new Set([item.id]); setSelectedModelId(item.id); setSelectedModelId(item.id);       pivotRef.current = null;       setTool('select');       needsRenderRef.current = true;       showToast('3D Model Added (Double-click to orbit)');     } catch { showToast('Could not load .obj file'); }   }, [commitStrokes, ensureImageLoaded, screenToWorld, showToast]);    const handleUnifiedMediaChange = useCallback((e) => { const files = Array.from(e.target.files || []); e.target.value = ''; files.forEach((f) => { if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) importPdfFile(f); else if (f.name.toLowerCase().endsWith('.obj')) importObjFile(f); else if (f.type.startsWith('image/')) importImageFile(f); }); }, [importImageFile, importObjFile, importPdfFile]);
+
+  const importObjFile = useCallback(async (file) => {
+    try {
+      showToast('Loading 3D Model...');
+      const objText = await file.text();
+      const rawColId = stateRef.current.toolColors.draw || 'ink';
+      const colId = rawColId === 'ink' ? 'yellow' : rawColId;
+      const colorHex = getAdaptiveColor(colId, stateRef.current.theme);
+      const orbitState = { theta: 0.65, phi: 1.15, distance: 3.4, wireframe: false };
+      const snapshotUrl = renderObjToSnapshot(objText, colorHex, orbitState, 512, 512);
+      const cam = cameraRef.current;
+      const size = (Math.min(window.innerWidth, window.innerHeight) * 0.45) / cam.zoom;
+      const center = screenToWorld(window.innerWidth * 0.5, window.innerHeight * 0.5);
+      const item = {
+        id: makeId(),
+        type: 'model3d',
+        name: file.name || 'model.obj',
+        objText,
+        colorId: colId,
+        orbitState,
+        src: snapshotUrl,
+        x: center.x - size * 0.5,
+        y: center.y - size * 0.5,
+        w: size,
+        h: size,
+        rotation: 0,
+      };
+      item.bounds = computeBounds(item);
+      ensureImageLoaded(item);
+      commitStrokes([...strokesRef.current, item]);
+      selectedIdsRef.current = new Set([item.id]);
+      setSelectedModelId(item.id);
+      pivotRef.current = null;
+      setTool('select');
+      needsRenderRef.current = true;
+      showToast('3D Model Added (Double-click to orbit)');
+    } catch {
+      showToast('Could not load .obj file');
+    }
+  }, [commitStrokes, ensureImageLoaded, screenToWorld, showToast]);
+
+  const handleUnifiedMediaChange = useCallback((e) => { const files = Array.from(e.target.files || []); e.target.value = ''; files.forEach((f) => { if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) importPdfFile(f); else if (f.name.toLowerCase().endsWith('.obj')) importObjFile(f); else if (f.type.startsWith('image/')) importImageFile(f); }); }, [importImageFile, importObjFile, importPdfFile]);
 
   const buildBoardJson = useCallback(() => {
     syncActivePageFromRefs();
@@ -1260,7 +1324,7 @@ function WhiteboardCanvas() {
       for (const s of strokes) if (s.type === 'highlighter' && boxesIntersect(s.bounds || computeBounds(s), vb)) drawStroke(ctx, s, curTheme, imageCacheRef.current);
       if (active && active.type === 'highlighter') drawStroke(ctx, active, curTheme, imageCacheRef.current);
       for (const s of strokes) if (s.type !== 'highlighter' && s.type !== 'image' && s.type !== 'model3d' && !(s.type === 'text' && s.id === stateRef.current.editingTextId) && boxesIntersect(s.bounds || computeBounds(s), vb)) drawStroke(ctx, s, curTheme, imageCacheRef.current);
-   
+
       if (active && active.type !== 'highlighter') drawStroke(ctx, active, curTheme, imageCacheRef.current);
 
       if (insertSpaceRef.current) {
@@ -1385,7 +1449,7 @@ function WhiteboardCanvas() {
     const wp = screenToWorld(e.clientX, e.clientY), cam = cameraRef.current;
 
     if (curTool === 'insert-space') {
-      selectedIdsRef.current.clear(); pivotRef.current = null; const startY = wp.y, aff = new Set();
+      selectedIdsRef.current.clear(); setSelectedModelId(null); pivotRef.current = null; const startY = wp.y, aff = new Set();
       for (const it of strokesRef.current) if ((it.bounds || computeBounds(it)).minY >= startY - 2) aff.add(it.id);
       insertSpaceRef.current = { startY, currentY: startY, originalStrokes: strokesRef.current, affectedIds: aff }; insertSpaceHoverYRef.current = null; needsRenderRef.current = true; return;
     }
@@ -1427,7 +1491,7 @@ function WhiteboardCanvas() {
         }
         if (hitItem.type === 'text' && e.detail >= 2) {
           e.preventDefault(); try { canvas.releasePointerCapture(e.pointerId); } catch {}
-          selectedIdsRef.current.clear(); pivotRef.current = null;
+          selectedIdsRef.current.clear(); setSelectedModelId(null); pivotRef.current = null;
           setEditingText({ id: hitItem.id, text: hitItem.text, x: hitItem.x, y: hitItem.y, fontSize: hitItem.fontSize || 24, colorId: hitItem.colorId, isNew: false, openedAt: performance.now() }); return;
         }
         const members = hitItem.groupId ? strokesRef.current.filter((s) => s.groupId === hitItem.groupId).map((s) => s.id) : [hitItem.id];
@@ -1446,26 +1510,26 @@ function WhiteboardCanvas() {
     if (curTool === 'eraser') {
       erasedThisDragRef.current = false; preEraseSnapshotRef.current = strokesRef.current; eraserTrailRef.current.push({ x: e.clientX, y: e.clientY, t: performance.now() });
       const rem = strokesRef.current.filter((s) => !isPointNearStroke(wp.x, wp.y, s, 12 / cam.zoom));
-      if (rem.length !== strokesRef.current.length) { erasedThisDragRef.current = true; strokesRef.current = rem; selectedIdsRef.current.clear(); pivotRef.current = null; needsRenderRef.current = true; }
+      if (rem.length !== strokesRef.current.length) { erasedThisDragRef.current = true; strokesRef.current = rem; selectedIdsRef.current.clear(); setSelectedModelId(null); pivotRef.current = null; needsRenderRef.current = true; }
       return;
     }
     if (curTool === 'laser') { laserHoverTrailRef.current = []; laserLastActivityRef.current = performance.now(); activeLaserRef.current = { id: makeId(), colorId: stateRef.current.toolColors.laser, points: [{ x: wp.x, y: wp.y }], createdAt: performance.now() }; needsRenderRef.current = true; return; }
     if (curTool === 'coord-grid') {
-      selectedIdsRef.current.clear(); pivotRef.current = null; shapeOriginRef.current = { x: wp.x, y: wp.y };
+      selectedIdsRef.current.clear(); setSelectedModelId(null); pivotRef.current = null; shapeOriginRef.current = { x: wp.x, y: wp.y };
       const g = { id: makeId(), type: 'coord-grid', shapeMode: 'coord-grid', x: wp.x, y: wp.y, w: 24, h: 24, colorId: stateRef.current.toolColors.shape || 'yellow', size: stateRef.current.strokeSize, rotation: 0 };
       g.bounds = computeBounds(g); activeStrokeRef.current = g; needsRenderRef.current = true; return;
     }
     if (curTool === 'rect' || curTool === 'circle' || curTool === 'arrow') {
-      selectedIdsRef.current.clear(); pivotRef.current = null; shapeOriginRef.current = { x: wp.x, y: wp.y }; const closed = curTool === 'rect' || curTool === 'circle';
+      selectedIdsRef.current.clear(); setSelectedModelId(null); pivotRef.current = null; shapeOriginRef.current = { x: wp.x, y: wp.y }; const closed = curTool === 'rect' || curTool === 'circle';
       const ns = { id: makeId(), type: 'draw', shapeMode: curTool, colorId: stateRef.current.toolColors.shape || 'yellow', size: stateRef.current.strokeSize, dash: stateRef.current.dashStyle, fill: closed ? stateRef.current.fillMode : 'none', closed, snapped: true, points: buildShapePoints(curTool, wp, wp, e.shiftKey) };
       ns.bounds = computeBounds(ns); activeStrokeRef.current = ns; needsRenderRef.current = true; return;
     }
     if (curTool === 'draw' || curTool === 'pencil' || curTool === 'highlighter') {
-      selectedIdsRef.current.clear(); pivotRef.current = null;
+      selectedIdsRef.current.clear(); setSelectedModelId(null); pivotRef.current = null;
       activeStrokeRef.current = { id: makeId(), type: curTool, colorId: curTool === 'highlighter' ? stateRef.current.toolColors.highlighter : curTool === 'pencil' ? stateRef.current.toolColors.pencil : stateRef.current.toolColors.draw, size: stateRef.current.strokeSize, dash: curTool === 'draw' ? stateRef.current.dashStyle : 'solid', fill: curTool === 'draw' ? stateRef.current.fillMode : 'none', closed: false, snapped: false, points: [{ x: wp.x, y: wp.y, p: e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.56 }] };
       if (curTool === 'draw') scheduleHoldRecognition(wp); needsRenderRef.current = true;
     }
-  }, [clearHamburgerTimers, clearHoldTimer, closePieMenuClockwise, commitEditingText, openPieMenuAt, scheduleHoldRecognition, screenToWorld]);
+  }, [clearHamburgerTimers, clearHoldTimer, closePieMenuClockwise, commitEditingText, openPieMenuAt, scheduleHoldRecognition, screenToWorld, syncSelectedModelUI]);
 
   const handlePointerMove = useCallback((e) => {
     if (e.pointerType === 'pen') {
@@ -1530,7 +1594,7 @@ function WhiteboardCanvas() {
 
     if (stateRef.current.tool === 'eraser' && preEraseSnapshotRef.current !== null) {
       const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e], th = 12 / cameraRef.current.zoom, now = performance.now();
-      for (const ev of evs) { eraserTrailRef.current.push({ x: ev.clientX, y: ev.clientY, t: now }); const p = screenToWorld(ev.clientX, ev.clientY), rem = strokesRef.current.filter((s) => !isPointNearStroke(p.x, p.y, s, th)); if (rem.length !== strokesRef.current.length) { erasedThisDragRef.current = true; strokesRef.current = rem; selectedIdsRef.current.clear(); pivotRef.current = null; } }
+      for (const ev of evs) { eraserTrailRef.current.push({ x: ev.clientX, y: ev.clientY, t: now }); const p = screenToWorld(ev.clientX, ev.clientY), rem = strokesRef.current.filter((s) => !isPointNearStroke(p.x, p.y, s, th)); if (rem.length !== strokesRef.current.length) { erasedThisDragRef.current = true; strokesRef.current = rem; selectedIdsRef.current.clear(); setSelectedModelId(null); pivotRef.current = null; } }
       needsRenderRef.current = true; return;
     }
 
@@ -1591,7 +1655,7 @@ function WhiteboardCanvas() {
         if (['rect', 'circle', 'coord-grid'].includes(sm)) setTool(prevToolBeforeOneShotRef.current || 'draw');
       } else { f.bounds = computeBounds(f); commitStrokes([...strokesRef.current, f]); }
     }
-  }, [clearHoldTimer, commitStrokes, syncFlags]);
+  }, [clearHoldTimer, commitStrokes, syncFlags, syncSelectedModelUI]);
 
   const handleWheel = useCallback((e) => { ctrlTapCandidateRef.current = false; e.preventDefault(); if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > 0) zoomAtPoint(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX, e.clientY); }, [zoomAtPoint]);
   const handleDrop = useCallback((e) => { e.preventDefault(); Array.from(e.dataTransfer?.files || []).forEach((f) => { if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) importPdfFile(f); else if (f.name.toLowerCase().endsWith('.obj')) importObjFile(f); else if (f.type.startsWith('image/')) importImageFile(f); }); }, [importImageFile, importObjFile, importPdfFile]);
@@ -1641,7 +1705,7 @@ function WhiteboardCanvas() {
         e.preventDefault(); setHamburgerOpen(false); setPageOverviewOpen(false);
         const { tool: curTool, focusMode: inFocus, fillMode: curFill, dashStyle: curDash } = stateRef.current;
         const hasSel = selectedIdsRef.current.size > 0, hasLaser = laserStrokesRef.current.length > 0 || activeLaserRef.current !== null;
-        if (inFocus || hasSel || hasLaser) { setFocusMode(false); selectedIdsRef.current.clear(); pivotRef.current = null; laserStrokesRef.current = []; activeLaserRef.current = null; setTool('select'); setFillMode('none'); setDashStyle('solid'); }
+        if (inFocus || hasSel || hasLaser) { setFocusMode(false); selectedIdsRef.current.clear(); setSelectedModelId(null); pivotRef.current = null; laserStrokesRef.current = []; activeLaserRef.current = null; setTool('select'); setFillMode('none'); setDashStyle('solid'); }
         else if (curTool === 'select') { if (curFill !== 'none' || curDash !== 'solid') { setFillMode('none'); setDashStyle('solid'); } else { setTool('draw'); setDashStyle('solid'); } }
         else { setTool('select'); setFillMode('none'); setDashStyle('solid'); }
         needsRenderRef.current = true; return;
@@ -1654,7 +1718,7 @@ function WhiteboardCanvas() {
       if (mod && key === 'o') { e.preventDefault(); handleOpenBoardClick(); return; }
       if (mod && key === 'z') { e.preventDefault(); if (e.shiftKey) handleRedo(); else handleUndo(); return; }
       if (mod && key === 'y') { e.preventDefault(); handleRedo(); return; }
-      if (mod && key === 'a') { e.preventDefault(); ctrlTempEraserRef.current = false; setTool('select'); selectedIdsRef.current = new Set(strokesRef.current.map((s) => s.id)); pivotRef.current = null; needsRenderRef.current = true; return; }
+      if (mod && key === 'a') { e.preventDefault(); ctrlTempEraserRef.current = false; setTool('select'); selectedIdsRef.current = new Set(strokesRef.current.map((s) => s.id)); pivotRef.current = null; syncSelectedModelUI(); needsRenderRef.current = true; return; }
       if (mod && key === 'c') { if (selectedIdsRef.current.size > 0) { clipboardRef.current = strokesRef.current.filter((s) => selectedIdsRef.current.has(s.id)).map((s) => JSON.parse(JSON.stringify(s))); showToast(`Copied ${clipboardRef.current.length} item(s)`); } return; }
       if (mod && (key === 'v' || key === 'd')) {
         if (key === 'd') e.preventDefault();
@@ -1718,7 +1782,7 @@ function WhiteboardCanvas() {
     const onBlur = () => { spacePanLastPosRef.current = null; setIsSpacePressed(false); clearPieTimers(); setPieMenu(null); restoreFromCtrlEraser(); };
     window.addEventListener('keydown', onKeyDown); window.addEventListener('keyup', onKeyUp); window.addEventListener('blur', onBlur);
     return () => { window.removeEventListener('keydown', onKeyDown); window.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur); };
-  }, [activateShapeTool, clearHamburgerTimers, clearHoldTimer, clearPieTimers, closePieMenuClockwise, commitStrokes, ensureImageLoaded, handleAddBlankPage, handleCreateNewBoard, handleCycleDash, handleCycleFill, handleDeleteSelected, handleGroupSelected, handleNextPage, handleOpenBoardClick, handlePrevPage, handleRedo, handleRequestNewBoard, handleSaveBoard, handleSelectColor, handleUndo, handleUngroupSelected, handleZoomFit, handleZoomFitSelected, handleZoomIn, handleZoomOut, handleZoomReset, openPieMenuAt, showToast, syncActivePageFromRefs, syncFlags, syncPagesUI]);
+  }, [activateShapeTool, clearHamburgerTimers, clearHoldTimer, clearPieTimers, closePieMenuClockwise, commitStrokes, ensureImageLoaded, handleAddBlankPage, handleCreateNewBoard, handleCycleDash, handleCycleFill, handleDeleteSelected, handleGroupSelected, handleNextPage, handleOpenBoardClick, handlePrevPage, handleRedo, handleRequestNewBoard, handleSaveBoard, handleSelectColor, handleUndo, handleUngroupSelected, handleZoomFit, handleZoomFitSelected, handleZoomIn, handleZoomOut, handleZoomReset, openPieMenuAt, showToast, syncActivePageFromRefs, syncFlags, syncPagesUI, syncSelectedModelUI]);
 
   const getCursorClass = () => isHidingTransformUI ? 'cursor-none' : isSpacePressed ? 'cursor-grabbing' : tool === 'hand' ? 'cursor-grab active:cursor-grabbing' : tool === 'select' ? 'cursor-default' : tool === 'insert-space' ? 'cursor-ns-resize' : tool === 'eraser' ? 'cursor-cell' : tool === 'text' ? 'cursor-text' : 'cursor-crosshair';
 
@@ -1831,7 +1895,7 @@ function WhiteboardCanvas() {
           <div
             onPointerDown={(e) => e.stopPropagation()}
             style={{ left: `${Math.min((typeof window !== 'undefined' ? window.innerWidth : 1280) - 110, sx + sw + 14)}px`, top: `${Math.max(56, sy)}px` }}
-            className="fixed z-25 flex flex-col gap-1.5"
+            className="fixed z-[25] flex flex-col gap-1.5"
           >
             <button type="button" onClick={() => { selectedIdsRef.current.clear(); setSelectedModelId(null); setModelAutoSpin(false); setEditingModel(m); }} className={btnCls}>
               ⟳ Orbit 3D
@@ -1923,7 +1987,7 @@ function WhiteboardCanvas() {
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold tracking-wide">Pages ({pagesState.length})</span>
             <div className="flex items-center gap-1.5">
-              <button type="button" onClick={handleCreateSection} className={`px-2 py-1 rounded-md text-[10px] font-medium cursor-pointer ${isDark ? 'bg-white/10 hover:bg-white/15 text-amber-300' : 'bg-amber-50 hover:bg-amber-100 text-amber-700'}`}>+ Section</button>
+<button type="button" onClick={handleCreateSection} className={`px-2 py-1 rounded-md text-[10px] font-medium cursor-pointer ${isDark ? 'bg-white/10 hover:bg-white/15 text-amber-300' : 'bg-amber-50 hover:bg-amber-100 text-amber-700'}`}>+ Section</button>
               <button type="button" onClick={handleAddBlankPage} className="px-2 py-1 rounded-md text-[10px] font-semibold bg-sky-500 hover:bg-sky-400 text-white cursor-pointer">+ Page</button>
               <button type="button" onClick={() => setPageOverviewOpen(false)} className={`px-1.5 py-1 rounded-md text-[10px] cursor-pointer ${isDark ? 'hover:bg-white/10 text-white/70' : 'hover:bg-slate-200 text-slate-600'}`}>✕</button>
             </div>
