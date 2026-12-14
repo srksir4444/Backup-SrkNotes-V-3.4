@@ -54,7 +54,18 @@ function createSceneWithModel(objText, colorHex, wireframe = false) {
   pivot.add(root);
   scene.add(pivot);
 
-  return { scene, pivot, material };
+  return { scene, pivot, root, material };
+}
+
+function disposeSceneResources(root, material) {
+  if (root) {
+    root.traverse((child) => {
+      if (child.isMesh && child.geometry) {
+        child.geometry.dispose();
+      }
+    });
+  }
+  if (material) material.dispose();
 }
 
 function positionCamera(camera, orbit) {
@@ -69,6 +80,22 @@ function positionCamera(camera, orbit) {
   camera.lookAt(0, 0, 0);
 }
 
+// Reuse a single offscreen WebGLRenderer so Android WebViews never hit the WebGL context limit
+let _snapshotRenderer = null;
+function getSnapshotRenderer(width, height) {
+  if (!_snapshotRenderer) {
+    _snapshotRenderer = new THREE.WebGLRenderer({
+      alpha: true,
+      antialias: true,
+      preserveDrawingBuffer: true,
+    });
+    _snapshotRenderer.setPixelRatio(1);
+    _snapshotRenderer.setClearColor(0x000000, 0);
+  }
+  _snapshotRenderer.setSize(width, height, false);
+  return _snapshotRenderer;
+}
+
 export function renderObjToSnapshot(
   objText,
   colorHex = '#ffc034',
@@ -76,28 +103,20 @@ export function renderObjToSnapshot(
   width = 512,
   height = 512
 ) {
-  const renderer = new THREE.WebGLRenderer({
-    alpha: true,
-    antialias: true,
-    preserveDrawingBuffer: true,
-  });
-  renderer.setSize(width, height, false);
-  renderer.setPixelRatio(1);
-  renderer.setClearColor(0x000000, 0);
-
+  const renderer = getSnapshotRenderer(width, height);
   const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
   positionCamera(camera, orbitState);
 
-  const { scene, material } = createSceneWithModel(
+  const { scene, root, material } = createSceneWithModel(
     objText,
     colorHex,
     orbitState?.wireframe
   );
+  renderer.clear();
   renderer.render(scene, camera);
   const dataUrl = renderer.domElement.toDataURL('image/png');
 
-  material.dispose();
-  renderer.dispose();
+  disposeSceneResources(root, material);
   return dataUrl;
 }
 
@@ -119,9 +138,11 @@ export default function Model3DViewer({
   });
   const [wireframe, setWireframe] = useState(Boolean(item.orbitState?.wireframe));
   const autoSpinRef = useRef(autoSpin);
-  const draggingRef = useRef(false);
+  const pointersRef = useRef(new Map());
+  const pinchDistRef = useRef(null);
   const lastPtrRef = useRef({ x: 0, y: 0 });
   const engineRef = useRef(null);
+  const finishCommitRef = useRef(null);
 
   useEffect(() => {
     autoSpinRef.current = autoSpin;
@@ -133,11 +154,17 @@ export default function Model3DViewer({
     const w = Math.max(80, Math.round(screenRect.w));
     const h = Math.max(80, Math.round(screenRect.h));
 
-    const renderer = new THREE.WebGLRenderer({
-      alpha: true,
-      antialias: true,
-      preserveDrawingBuffer: true,
-    });
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        alpha: true,
+        antialias: true,
+        preserveDrawingBuffer: true,
+      });
+    } catch {
+      return;
+    }
+
     renderer.setSize(w, h);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setClearColor(0x000000, 0);
@@ -148,7 +175,7 @@ export default function Model3DViewer({
     host.appendChild(renderer.domElement);
 
     const camera = new THREE.PerspectiveCamera(40, w / h, 0.1, 100);
-    const { scene, material } = createSceneWithModel(
+    const { scene, root, material } = createSceneWithModel(
       item.objText,
       colorHex,
       orbitRef.current.wireframe
@@ -160,7 +187,7 @@ export default function Model3DViewer({
     };
     renderNow();
 
-    engineRef.current = { renderer, camera, scene, material, renderNow };
+    engineRef.current = { renderer, camera, scene, root, material, renderNow };
 
     let rafId = null;
     let lastTime = performance.now();
@@ -170,7 +197,7 @@ export default function Model3DViewer({
       rafId = requestAnimationFrame(loop);
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
-      if (autoSpinRef.current && !draggingRef.current) {
+      if (autoSpinRef.current && pointersRef.current.size === 0) {
         orbitRef.current.theta += SPIN_RAD_PER_SEC * dt;
         renderNow();
       }
@@ -180,8 +207,11 @@ export default function Model3DViewer({
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
       engineRef.current = null;
-      material.dispose();
+      disposeSceneResources(root, material);
       renderer.dispose();
+      try {
+        renderer.forceContextLoss();
+      } catch {}
       host.innerHTML = '';
     };
   }, [item.id, item.objText, screenRect.w, screenRect.h]);
@@ -212,45 +242,84 @@ export default function Model3DViewer({
     }
     onCommit(item.id, snap, { ...orbitRef.current });
   };
+  finishCommitRef.current = finishAndCommit;
 
-  // Escape commits & exits live 3D mode
+  // Escape always calls the latest commit handler (preserves live color/wireframe/orbit changes)
   useEffect(() => {
     const onKey = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        finishAndCommit();
+        finishCommitRef.current?.();
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [item.id]);
+  }, []);
 
   const onPointerDown = (e) => {
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    draggingRef.current = true;
-    lastPtrRef.current = { x: e.clientX, y: e.clientY };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointersRef.current.size === 1) {
+      lastPtrRef.current = { x: e.clientX, y: e.clientY };
+      pinchDistRef.current = null;
+    } else if (pointersRef.current.size === 2) {
+      const pts = Array.from(pointersRef.current.values());
+      pinchDistRef.current = Math.max(
+        10,
+        Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+      );
+    }
   };
 
   const onPointerMove = (e) => {
-    if (!draggingRef.current) return;
+    if (!pointersRef.current.has(e.pointerId)) return;
     e.stopPropagation();
-    const dx = e.clientX - lastPtrRef.current.x;
-    const dy = e.clientY - lastPtrRef.current.y;
-    lastPtrRef.current = { x: e.clientX, y: e.clientY };
-    orbitRef.current.theta -= dx * 0.012;
-    orbitRef.current.phi = Math.max(
-      0.08,
-      Math.min(Math.PI - 0.08, orbitRef.current.phi - dy * 0.012)
-    );
-    engineRef.current?.renderNow();
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.max(
+        10,
+        Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+      );
+      if (pinchDistRef.current) {
+        const ratio = pinchDistRef.current / dist;
+        orbitRef.current.distance = Math.max(
+          1.3,
+          Math.min(9, orbitRef.current.distance * ratio)
+        );
+        engineRef.current?.renderNow();
+      }
+      pinchDistRef.current = dist;
+      return;
+    }
+
+    if (pointersRef.current.size === 1) {
+      const dx = e.clientX - lastPtrRef.current.x;
+      const dy = e.clientY - lastPtrRef.current.y;
+      lastPtrRef.current = { x: e.clientX, y: e.clientY };
+      orbitRef.current.theta -= dx * 0.012;
+      orbitRef.current.phi = Math.max(
+        0.08,
+        Math.min(Math.PI - 0.08, orbitRef.current.phi - dy * 0.012)
+      );
+      engineRef.current?.renderNow();
+    }
   };
 
   const onPointerUp = (e) => {
-    if (!draggingRef.current) return;
+    if (!pointersRef.current.has(e.pointerId)) return;
     e.stopPropagation();
-    draggingRef.current = false;
+    pointersRef.current.delete(e.pointerId);
+    pinchDistRef.current = null;
+    if (pointersRef.current.size === 1) {
+      const [remaining] = Array.from(pointersRef.current.values());
+      lastPtrRef.current = { x: remaining.x, y: remaining.y };
+    }
   };
 
   const onWheel = (e) => {
@@ -261,6 +330,13 @@ export default function Model3DViewer({
     );
     engineRef.current?.renderNow();
   };
+
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const boxW = Math.max(80, screenRect.w);
+  const boxH = Math.max(80, screenRect.h);
+  const ctrlLeft = Math.max(10, Math.min(vw - 116, screenRect.x + boxW + 12));
+  const ctrlTop = Math.max(56, Math.min(vh - 135, screenRect.y));
 
   const btnCls = `px-2 py-1.5 rounded-lg text-[11px] font-semibold border backdrop-blur-md transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
     isDark
@@ -279,7 +355,7 @@ export default function Model3DViewer({
         }}
       />
 
-      {/* Live 3D Orbit Canvas */}
+      {/* Live 3D Orbit Canvas (z-[25] sits above z-20 backdrop and below z-30 dock) */}
       <div
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -289,10 +365,11 @@ export default function Model3DViewer({
         style={{
           left: `${screenRect.x}px`,
           top: `${screenRect.y}px`,
-          width: `${Math.max(80, screenRect.w)}px`,
-          height: `${Math.max(80, screenRect.h)}px`,
+          width: `${boxW}px`,
+          height: `${boxH}px`,
+          transform: item.rotation ? `rotate(${item.rotation}rad)` : undefined,
         }}
-        className="fixed z-25 rounded-lg border-2 border-sky-400/80 cursor-grab active:cursor-grabbing touch-none"
+        className="fixed z-[25] rounded-lg border-2 border-sky-400/80 cursor-grab active:cursor-grabbing touch-none"
       >
         <div ref={mountRef} className="w-full h-full pointer-events-none" />
       </div>
@@ -301,13 +378,10 @@ export default function Model3DViewer({
       <div
         onPointerDown={(e) => e.stopPropagation()}
         style={{
-          left: `${Math.min(
-            (typeof window !== 'undefined' ? window.innerWidth : 1280) - 110,
-            screenRect.x + Math.max(80, screenRect.w) + 12
-          )}px`,
-          top: `${Math.max(56, screenRect.y)}px`,
+          left: `${ctrlLeft}px`,
+          top: `${ctrlTop}px`,
         }}
-        className="fixed z-25 flex flex-col gap-1.5"
+        className="fixed z-[25] flex flex-col gap-1.5"
       >
         <button
           type="button"
