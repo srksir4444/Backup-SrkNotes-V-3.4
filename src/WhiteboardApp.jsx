@@ -1,6 +1,4 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import Model3DViewer, { renderObjToSnapshot } from './Model3DViewer';
 
 const PREFS_STORAGE_KEY = 'srknotes_v3_prefs';
