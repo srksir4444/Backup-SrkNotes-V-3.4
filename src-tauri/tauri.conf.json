@@ -16,7 +16,8 @@
         "width": 1280,
         "height": 800,
         "maximized": true,
-        "resizable": true
+        "resizable": true,
+        "dragDropEnabled": false
       }
     ],
     "security": {
