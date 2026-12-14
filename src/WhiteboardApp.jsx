@@ -1414,7 +1414,7 @@ function WhiteboardCanvas() {
       const th = 10 / cam.zoom; let hitItem = null;
       for (let i = strokesRef.current.length - 1; i >= 0; i--) if (isPointNearStroke(wp.x, wp.y, strokesRef.current[i], th)) { hitItem = strokesRef.current[i]; break; }
       if (hitItem) {
-                        if (hitItem.type === 'model3d') {
+        if (hitItem.type === 'model3d') {
           const now = performance.now();
           const isDbl = e.detail >= 2 || (lastModelClickRef.current.id === hitItem.id && now - lastModelClickRef.current.time < 400);
           lastModelClickRef.current = { id: hitItem.id, time: now };
@@ -1424,8 +1424,6 @@ function WhiteboardCanvas() {
             setSelectedModelId(null); setModelAutoSpin(false);
             setEditingModel(hitItem); return;
           }
-        }
-
         }
         if (hitItem.type === 'text' && e.detail >= 2) {
           e.preventDefault(); try { canvas.releasePointerCapture(e.pointerId); } catch {}
