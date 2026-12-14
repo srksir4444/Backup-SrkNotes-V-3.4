@@ -2,26 +2,37 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 
-const DEFAULT_ORBIT = {
-  theta: 0.65,
-  phi: 1.15,
-  distance: 3.4,
-  wireframe: false,
-};
+function createSceneWithModel(objText, colorHex, wireframe = false) {
+  const scene = new THREE.Scene();
 
-function buildNormalizedModel(objText, colorHex, wireframe = false) {
+  // Multi-point studio lighting so 3D geometry always has crisp depth & shading
+  const ambient = new THREE.AmbientLight(0xffffff, 0.32);
+  scene.add(ambient);
+
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x334155, 0.55);
+  hemi.position.set(0, 6, 0);
+  scene.add(hemi);
+
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
+  keyLight.position.set(4, 6, 5);
+  scene.add(keyLight);
+
+  const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.55);
+  rimLight.position.set(-5, -3, -4);
+  scene.add(rimLight);
+
   const loader = new OBJLoader();
-  const group = loader.parse(objText);
+  const root = loader.parse(objText);
 
   const material = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(colorHex || '#f2f2f2'),
-    roughness: 0.46,
-    metalness: 0.16,
-    side: THREE.DoubleSide,
+    color: new THREE.Color(colorHex || '#ffc034'),
+    roughness: 0.42,
+    metalness: 0.12,
     wireframe: Boolean(wireframe),
+    side: THREE.DoubleSide,
   });
 
-  group.traverse((child) => {
+  root.traverse((child) => {
     if (child.isMesh) {
       if (child.geometry && !child.geometry.attributes.normal) {
         child.geometry.computeVertexNormals();
@@ -30,37 +41,26 @@ function buildNormalizedModel(objText, colorHex, wireframe = false) {
     }
   });
 
-  const box = new THREE.Box3().setFromObject(group);
-  const size = box.getSize(new THREE.Vector3());
+  // Normalize scale and center model at origin
+  const box = new THREE.Box3().setFromObject(root);
   const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.y, size.z) || 1;
-  const scale = 2.15 / maxDim;
-
-  group.scale.setScalar(scale);
-  group.position.set(
-    -center.x * scale,
-    -center.y * scale,
-    -center.z * scale
-  );
+  const scale = 2.0 / maxDim;
+  root.scale.setScalar(scale);
+  root.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
 
   const pivot = new THREE.Group();
-  pivot.add(group);
-  return { pivot, material };
-}
+  pivot.add(root);
+  scene.add(pivot);
 
-function addStudioLights(scene) {
-  const ambient = new THREE.AmbientLight(0xffffff, 0.8);
-  const key = new THREE.DirectionalLight(0xffffff, 1.15);
-  key.position.set(4, 6, 5);
-  const fill = new THREE.DirectionalLight(0xbcd4ff, 0.55);
-  fill.position.set(-4, -3, -4);
-  scene.add(ambient, key, fill);
+  return { scene, pivot, material };
 }
 
 function positionCamera(camera, orbit) {
-  const theta = orbit?.theta ?? DEFAULT_ORBIT.theta;
-  const phi = Math.max(0.08, Math.min(Math.PI - 0.08, orbit?.phi ?? DEFAULT_ORBIT.phi));
-  const dist = Math.max(1.4, Math.min(9.0, orbit?.distance ?? DEFAULT_ORBIT.distance));
+  const theta = orbit?.theta ?? 0.65;
+  const phi = Math.max(0.08, Math.min(Math.PI - 0.08, orbit?.phi ?? 1.15));
+  const dist = Math.max(1.3, Math.min(9, orbit?.distance ?? 3.4));
   camera.position.set(
     dist * Math.sin(phi) * Math.sin(theta),
     dist * Math.cos(phi),
@@ -69,273 +69,276 @@ function positionCamera(camera, orbit) {
   camera.lookAt(0, 0, 0);
 }
 
-function disposeGroup(group) {
-  group.traverse((child) => {
-    if (child.isMesh) {
-      if (child.geometry) child.geometry.dispose();
-      if (Array.isArray(child.material)) {
-        child.material.forEach((m) => m.dispose());
-      } else if (child.material) {
-        child.material.dispose();
-      }
-    }
-  });
-}
-
-// Fast offscreen PNG snapshot generator (used on import, color change, and PDF/PNG export)
 export function renderObjToSnapshot(
   objText,
-  colorHex = '#f2f2f2',
-  orbitState = DEFAULT_ORBIT,
+  colorHex = '#ffc034',
+  orbitState = { theta: 0.65, phi: 1.15, distance: 3.4, wireframe: false },
   width = 512,
   height = 512
 ) {
-  const w = Math.max(128, Math.min(1024, Math.round(width)));
-  const h = Math.max(128, Math.min(1024, Math.round(height)));
-
   const renderer = new THREE.WebGLRenderer({
-    antialias: true,
     alpha: true,
+    antialias: true,
     preserveDrawingBuffer: true,
   });
+  renderer.setSize(width, height, false);
   renderer.setPixelRatio(1);
-  renderer.setSize(w, h, false);
   renderer.setClearColor(0x000000, 0);
 
-  const scene = new THREE.Scene();
-  addStudioLights(scene);
-
-  const camera = new THREE.PerspectiveCamera(42, w / h, 0.05, 100);
+  const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
   positionCamera(camera, orbitState);
 
-  const { pivot } = buildNormalizedModel(
+  const { scene, material } = createSceneWithModel(
     objText,
     colorHex,
     orbitState?.wireframe
   );
-  scene.add(pivot);
   renderer.render(scene, camera);
-
   const dataUrl = renderer.domElement.toDataURL('image/png');
-  disposeGroup(pivot);
+
+  material.dispose();
   renderer.dispose();
   return dataUrl;
 }
 
-// Live interactive 3D orbit overlay mounted only when double-clicking a 3D model
 export default function Model3DViewer({
   item,
   screenRect,
   colorHex,
   isDark,
+  autoSpin = false,
+  onToggleSpin,
   onCommit,
 }) {
   const mountRef = useRef(null);
-  const rendererRef = useRef(null);
-  const sceneRef = useRef(null);
-  const cameraRef = useRef(null);
-  const materialRef = useRef(null);
   const orbitRef = useRef({
-    ...DEFAULT_ORBIT,
-    ...(item.orbitState || {}),
+    theta: item.orbitState?.theta ?? 0.65,
+    phi: item.orbitState?.phi ?? 1.15,
+    distance: item.orbitState?.distance ?? 3.4,
+    wireframe: Boolean(item.orbitState?.wireframe),
   });
-  const dragRef = useRef(null);
-  const [wireframe, setWireframe] = useState(Boolean(orbitRef.current.wireframe));
-
-  const renderNow = () => {
-    if (!rendererRef.current || !sceneRef.current || !cameraRef.current) return;
-    positionCamera(cameraRef.current, orbitRef.current);
-    rendererRef.current.render(sceneRef.current, cameraRef.current);
-  };
+  const [wireframe, setWireframe] = useState(Boolean(item.orbitState?.wireframe));
+  const autoSpinRef = useRef(autoSpin);
+  const draggingRef = useRef(false);
+  const lastPtrRef = useRef({ x: 0, y: 0 });
+  const engineRef = useRef(null);
 
   useEffect(() => {
-    const container = mountRef.current;
-    if (!container) return;
+    autoSpinRef.current = autoSpin;
+  }, [autoSpin]);
 
-    const w = Math.max(120, Math.round(screenRect.w));
-    const h = Math.max(120, Math.round(screenRect.h));
+  useEffect(() => {
+    const host = mountRef.current;
+    if (!host) return;
+    const w = Math.max(80, Math.round(screenRect.w));
+    const h = Math.max(80, Math.round(screenRect.h));
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: true,
       alpha: true,
+      antialias: true,
       preserveDrawingBuffer: true,
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(w, h);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setClearColor(0x000000, 0);
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
-    container.innerHTML = '';
-    container.appendChild(renderer.domElement);
+    host.innerHTML = '';
+    host.appendChild(renderer.domElement);
 
-    const scene = new THREE.Scene();
-    addStudioLights(scene);
-
-    const camera = new THREE.PerspectiveCamera(42, w / h, 0.05, 100);
-    const { pivot, material } = buildNormalizedModel(
+    const camera = new THREE.PerspectiveCamera(40, w / h, 0.1, 100);
+    const { scene, material } = createSceneWithModel(
       item.objText,
       colorHex,
       orbitRef.current.wireframe
     );
-    scene.add(pivot);
 
-    rendererRef.current = renderer;
-    sceneRef.current = scene;
-    cameraRef.current = camera;
-    materialRef.current = material;
-
+    const renderNow = () => {
+      positionCamera(camera, orbitRef.current);
+      renderer.render(scene, camera);
+    };
     renderNow();
 
-    return () => {
-      disposeGroup(pivot);
-      renderer.dispose();
-      rendererRef.current = null;
-      sceneRef.current = null;
-      cameraRef.current = null;
-      materialRef.current = null;
-    };
-  }, [item.id, item.objText]);
+    engineRef.current = { renderer, camera, scene, material, renderNow };
 
-  // Live color updates when user presses 1-5 or clicks a swatch
+    let rafId = null;
+    let lastTime = performance.now();
+    const SPIN_RAD_PER_SEC = (Math.PI * 2) / 6; // 360 degrees in 6 seconds
+
+    const loop = (now) => {
+      rafId = requestAnimationFrame(loop);
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+      if (autoSpinRef.current && !draggingRef.current) {
+        orbitRef.current.theta += SPIN_RAD_PER_SEC * dt;
+        renderNow();
+      }
+    };
+    rafId = requestAnimationFrame(loop);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      engineRef.current = null;
+      material.dispose();
+      renderer.dispose();
+      host.innerHTML = '';
+    };
+  }, [item.id, item.objText, screenRect.w, screenRect.h]);
+
+  // Live color updates while orbiting or spinning
   useEffect(() => {
-    if (materialRef.current && colorHex) {
-      materialRef.current.color.set(colorHex);
-      renderNow();
-    }
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.material.color.set(colorHex || '#ffc034');
+    eng.renderNow();
   }, [colorHex]);
 
   // Live wireframe toggle
   useEffect(() => {
     orbitRef.current.wireframe = wireframe;
-    if (materialRef.current) {
-      materialRef.current.wireframe = wireframe;
-      renderNow();
-    }
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.material.wireframe = wireframe;
+    eng.renderNow();
   }, [wireframe]);
 
-  const finishAndSave = () => {
-    let snapshot = item.src;
-    if (rendererRef.current) {
-      renderNow();
-      snapshot = rendererRef.current.domElement.toDataURL('image/png');
+  const finishAndCommit = () => {
+    const eng = engineRef.current;
+    let snap = item.src;
+    if (eng) {
+      eng.renderNow();
+      snap = eng.renderer.domElement.toDataURL('image/png');
     }
-    onCommit(item.id, snapshot, { ...orbitRef.current });
+    onCommit(item.id, snap, { ...orbitRef.current });
   };
 
-  const handlePointerDown = (e) => {
+  // Escape commits & exits live 3D mode
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        finishAndCommit();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [item.id]);
+
+  const onPointerDown = (e) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = {
-      x: e.clientX,
-      y: e.clientY,
-      theta: orbitRef.current.theta,
-      phi: orbitRef.current.phi,
-    };
+    draggingRef.current = true;
+    lastPtrRef.current = { x: e.clientX, y: e.clientY };
   };
 
-  const handlePointerMove = (e) => {
-    if (!dragRef.current) return;
+  const onPointerMove = (e) => {
+    if (!draggingRef.current) return;
     e.stopPropagation();
-    const dx = e.clientX - dragRef.current.x;
-    const dy = e.clientY - dragRef.current.y;
-    orbitRef.current.theta = dragRef.current.theta - dx * 0.01;
+    const dx = e.clientX - lastPtrRef.current.x;
+    const dy = e.clientY - lastPtrRef.current.y;
+    lastPtrRef.current = { x: e.clientX, y: e.clientY };
+    orbitRef.current.theta -= dx * 0.012;
     orbitRef.current.phi = Math.max(
       0.08,
-      Math.min(Math.PI - 0.08, dragRef.current.phi - dy * 0.01)
+      Math.min(Math.PI - 0.08, orbitRef.current.phi - dy * 0.012)
     );
-    renderNow();
+    engineRef.current?.renderNow();
   };
 
-  const handlePointerUp = (e) => {
+  const onPointerUp = (e) => {
+    if (!draggingRef.current) return;
     e.stopPropagation();
-    dragRef.current = null;
+    draggingRef.current = false;
   };
 
-  const handleWheel = (e) => {
+  const onWheel = (e) => {
     e.stopPropagation();
-    e.preventDefault();
-    const nextDist = orbitRef.current.distance * (e.deltaY > 0 ? 1.08 : 0.92);
-    orbitRef.current.distance = Math.max(1.4, Math.min(9.0, nextDist));
-    renderNow();
+    orbitRef.current.distance = Math.max(
+      1.3,
+      Math.min(9, orbitRef.current.distance * (e.deltaY > 0 ? 1.08 : 0.92))
+    );
+    engineRef.current?.renderNow();
   };
+
+  const btnCls = `px-2 py-1.5 rounded-lg text-[11px] font-semibold border backdrop-blur-md transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+    isDark
+      ? 'bg-[#1c1c1e]/92 border-white/15 text-white hover:bg-white/15'
+      : 'bg-white/95 border-slate-900/15 text-slate-800 hover:bg-slate-100'
+  }`;
 
   return (
-    <div
-      className="fixed inset-0 z-40"
-      onPointerDown={(e) => {
-        e.stopPropagation();
-        finishAndSave();
-      }}
-    >
+    <>
+      {/* Transparent click-outside catcher (sits below the dock z-30 so dock colors still work!) */}
       <div
-        onPointerDown={(e) => e.stopPropagation()}
-        className="fixed rounded-lg border border-dashed border-sky-400/80 shadow-2xl"
+        className="fixed inset-0 z-20"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          finishAndCommit();
+        }}
+      />
+
+      {/* Live 3D Orbit Canvas */}
+      <div
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onWheel={onWheel}
         style={{
           left: `${screenRect.x}px`,
           top: `${screenRect.y}px`,
-          width: `${Math.max(120, screenRect.w)}px`,
-          height: `${Math.max(120, screenRect.h)}px`,
-          transform: item.rotation ? `rotate(${item.rotation}rad)` : undefined,
-          transformOrigin: 'center center',
-          backgroundColor: isDark
-            ? 'rgba(15, 23, 42, 0.22)'
-            : 'rgba(255, 255, 255, 0.25)',
+          width: `${Math.max(80, screenRect.w)}px`,
+          height: `${Math.max(80, screenRect.h)}px`,
         }}
+        className="fixed z-25 rounded-lg border-2 border-sky-400/80 cursor-grab active:cursor-grabbing touch-none"
       >
-        <div
-          ref={mountRef}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onWheel={handleWheel}
-          className="w-full h-full cursor-grab active:cursor-grabbing touch-none"
-        />
-
-        {/* Compact floating 3D control bar */}
-        <div
-          onPointerDown={(e) => e.stopPropagation()}
-          className={`absolute -bottom-9 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shadow-lg ${
-            isDark
-              ? 'bg-neutral-900/95 text-white border border-white/15'
-              : 'bg-white/95 text-slate-800 border border-slate-900/15'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => setWireframe((w) => !w)}
-            className={`px-2 py-0.5 rounded-full cursor-pointer transition-colors ${
-              wireframe
-                ? 'bg-sky-500 text-white'
-                : isDark
-                ? 'hover:bg-white/10'
-                : 'hover:bg-slate-200'
-            }`}
-          >
-            Wire
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              orbitRef.current = { ...DEFAULT_ORBIT, wireframe };
-              renderNow();
-            }}
-            className={`px-2 py-0.5 rounded-full cursor-pointer transition-colors ${
-              isDark ? 'hover:bg-white/10' : 'hover:bg-slate-200'
-            }`}
-          >
-            Reset
-          </button>
-          <button
-            type="button"
-            onClick={finishAndSave}
-            className="px-2.5 py-0.5 rounded-full bg-sky-500 hover:bg-sky-400 text-white font-semibold cursor-pointer"
-          >
-            Done
-          </button>
-        </div>
+        <div ref={mountRef} className="w-full h-full pointer-events-none" />
       </div>
-    </div>
+
+      {/* Side Control Strip */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        style={{
+          left: `${Math.min(
+            (typeof window !== 'undefined' ? window.innerWidth : 1280) - 110,
+            screenRect.x + Math.max(80, screenRect.w) + 12
+          )}px`,
+          top: `${Math.max(56, screenRect.y)}px`,
+        }}
+        className="fixed z-25 flex flex-col gap-1.5"
+      >
+        <button
+          type="button"
+          onClick={() => onToggleSpin?.()}
+          className={`${btnCls} ${
+            autoSpin ? 'border-amber-400 text-amber-400' : ''
+          }`}
+          title="Play / Stop 360° Spin (6s)"
+        >
+          <span>{autoSpin ? '⏹ Stop' : '▶ Spin 360°'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setWireframe((w) => !w)}
+          className={`${btnCls} ${
+            wireframe ? 'border-sky-400 text-sky-400' : ''
+          }`}
+          title="Toggle Wireframe"
+        >
+          <span>{wireframe ? 'Solid' : 'Wireframe'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={finishAndCommit}
+          className="px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-sky-500 hover:bg-sky-400 text-white cursor-pointer"
+        >
+          ✓ Done
+        </button>
+      </div>
+    </>
   );
 }
