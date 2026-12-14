@@ -109,24 +109,20 @@ jobs:
           const wbPath = 'src/WhiteboardApp.jsx';
           let wbCode = fs.readFileSync(wbPath, 'utf8');
           wbCode = wbCode.replace(
-            /onClick=\{\(\) => mediaInputRef\.current\?\.click\(\)\}/g,
-            `onClick={async () => {
-              if (window.__ANDROID_PICK_MEDIA__) {
-                try {
-                  const files = await window.__ANDROID_PICK_MEDIA__();
-                  files.forEach((f) => {
-                    if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) {
-                      importPdfFile(f);
-                    } else if (f.type.startsWith('image/') || /\\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(f.name)) {
-                      importImageFile(f);
-                    }
-                  });
-                } catch {}
-                return;
-              }
-              mediaInputRef.current?.click();
-            }}`
+            /mediaInputRef\.current\?\.click\(\);?/g,
+            `if (window.__ANDROID_PICK_MEDIA__) {
+              window.__ANDROID_PICK_MEDIA__().then((files) => {
+                files.forEach((f) => {
+                  if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) importPdfFile(f);
+                  else if (f.name.toLowerCase().endsWith('.obj')) importObjFile(f);
+                  else if (f.type.startsWith('image/') || /\\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(f.name)) importImageFile(f);
+                });
+              }).catch(() => {});
+              return;
+            }
+            mediaInputRef.current?.click();`
           );
+
           fs.writeFileSync(wbPath, wbCode, 'utf8');
           console.log('Successfully wired native Android FilePicker.');
           PATCH_EOF
