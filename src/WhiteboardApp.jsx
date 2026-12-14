@@ -1,6 +1,4 @@
-Here is the complete, fixed `WhiteboardApp.jsx`:
-
-```jsx
+jsx
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import Model3DViewer, { renderObjToSnapshot } from './Model3DViewer';
 
