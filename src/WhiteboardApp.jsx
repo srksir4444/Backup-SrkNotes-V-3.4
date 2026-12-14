@@ -1,5 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import Model3DViewer, { renderObjToSnapshot } from './Model3DViewer';
+
 const PREFS_STORAGE_KEY = 'srknotes_v3_prefs';
 const RECENT_FILES_KEY = 'srknotes_v3_recent_files';
 const HANDLE_DB_NAME = 'srknotes_v3_handles_db';
@@ -83,7 +86,7 @@ function measureTextBox(text, fontSize = 24) {
 const strokeSizeToFontSize = (s) => (s <= 4 ? 22 : s <= 6 ? 30 : 44);
 
 // Geometry, AABB, Hit Testing, Lasso, Groups & Shapes
-const isBoxType = (it) => it.type === 'image' || it.type === 'text' || it.type === 'coord-grid';
+const isBoxType = (it) => it.type === 'image' || it.type === 'model3d' || it.type === 'text' || it.type === 'coord-grid';
 function getBoxCorners(it) {
   const { w, h } = it.type === 'text' ? measureTextBox(it.text, it.fontSize || 24) : { w: it.w, h: it.h };
   const cx = it.x + w * 0.5, cy = it.y + h * 0.5, rot = it.rotation || 0;
@@ -175,7 +178,7 @@ function expandSelectionWithGroups(idSet, all) {
 }
 function translateItem(it, dx, dy) { const m = isBoxType(it) ? { ...it, x: it.x + dx, y: it.y + dy } : { ...it, points: it.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })) }; m.bounds = computeBounds(m); return m; }
 function scaleItem(it, ax, ay, sx, sy) {
-  if (it.type === 'image' || it.type === 'coord-grid') { const nw = Math.max(20, it.w * Math.abs(sx)), nh = Math.max(20, it.h * Math.abs(sy)), s = { ...it, x: ax + (it.x + it.w * 0.5 - ax) * sx - nw * 0.5, y: ay + (it.y + it.h * 0.5 - ay) * sy - nh * 0.5, w: nw, h: nh }; s.bounds = computeBounds(s); return s; }
+  if (it.type === 'image' || it.type === 'model3d' || it.type === 'coord-grid') { const nw = Math.max(20, it.w * Math.abs(sx)), nh = Math.max(20, it.h * Math.abs(sy)), s = { ...it, x: ax + (it.x + it.w * 0.5 - ax) * sx - nw * 0.5, y: ay + (it.y + it.h * 0.5 - ay) * sy - nh * 0.5, w: nw, h: nh }; s.bounds = computeBounds(s); return s; }
   if (it.type === 'text') { const od = measureTextBox(it.text, it.fontSize || 24), nf = Math.max(10, Math.min(240, (it.fontSize || 24) * Math.max(0.2, (Math.abs(sx) + Math.abs(sy)) * 0.5))), nd = measureTextBox(it.text, nf), s = { ...it, x: ax + (it.x + od.w * 0.5 - ax) * sx - nd.w * 0.5, y: ay + (it.y + od.h * 0.5 - ay) * sy - nd.h * 0.5, fontSize: nf }; s.bounds = computeBounds(s); return s; }
   const s = { ...it, points: it.points.map((p) => ({ ...p, x: ax + (p.x - ax) * sx, y: ay + (p.y - ay) * sy })) }; s.bounds = computeBounds(s); return s;
 }
@@ -415,9 +418,9 @@ function PageThumbnail({ page, theme, imageCache }) {
     const b = getCombinedBounds(items); if (!b) return;
     const sc = Math.min((w - 8) / Math.max(40, b.maxX - b.minX + 32), (h - 8) / Math.max(40, b.maxY - b.minY + 32));
     ctx.save(); ctx.translate(w * 0.5 - (b.minX + b.maxX) * 0.5 * sc, h * 0.5 - (b.minY + b.maxY) * 0.5 * sc); ctx.scale(sc, sc);
-    for (const s of items) if (s.type === 'image') drawStroke(ctx, s, theme, imageCache);
+    for (const s of items) if (s.type === 'image' || s.type === 'model3d') drawStroke(ctx, s, theme, imageCache);
     for (const s of items) if (s.type === 'highlighter') drawStroke(ctx, s, theme, imageCache);
-    for (const s of items) if (s.type !== 'image' && s.type !== 'highlighter') drawStroke(ctx, s, theme, imageCache);
+    for (const s of items) if (s.type !== 'image' && s.type !== 'model3d' && s.type !== 'highlighter') drawStroke(ctx, s, theme, imageCache);
     ctx.restore();
   }, [page, page.strokes, theme, imageCache]);
   return <canvas ref={cRef} className="w-full h-full block rounded" />;
@@ -586,6 +589,9 @@ function WhiteboardCanvas() {
   const [showExportPrompt, setShowExportPrompt] = useState(false);
   const [recentFiles, setRecentFiles] = useState([]);
   const [editingText, setEditingText] = useState(null);
+  
+  const [editingModel, setEditingModel] = useState(null);
+
 
   const [hamburgerOpen, setHamburgerOpen] = useState(false);
   const [hamburgerAnchor, setHamburgerAnchor] = useState(null);
@@ -622,11 +628,13 @@ function WhiteboardCanvas() {
   useEffect(() => {
     editingTextRef.current = editingText; showStartModalRef.current = showStartModal; showNewBoardPromptRef.current = showNewBoardPrompt; showExportPromptRef.current = showExportPrompt;
     pieMenuRef.current = pieMenu; sectionsRef.current = sections; panelDragRef.current = panelDrag;
-    stateRef.current = { theme, tool, colorId, toolColors, strokeSize, dashStyle, fillMode, gridMode, dockPosition, isSpacePressed, focusMode, editingTextId: editingText && !editingText.isNew ? editingText.id : null };
+    
+    stateRef.current = { theme, tool, colorId, toolColors, strokeSize, dashStyle, fillMode, gridMode, dockPosition, isSpacePressed, focusMode, editingTextId: editingText && !editingText.isNew ? editingText.id : null, editingModelId: editingModel ? editingModel.id : null };
     if (tool !== 'insert-space') insertSpaceHoverYRef.current = null;
     needsRenderRef.current = true;
-  }, [theme, tool, colorId, toolColors, strokeSize, dashStyle, fillMode, gridMode, dockPosition, isSpacePressed, focusMode, editingText, showStartModal, showNewBoardPrompt, showExportPrompt, pieMenu, sections, panelDrag]);
+  }, [theme, tool, colorId, toolColors, strokeSize, dashStyle, fillMode, gridMode, dockPosition, isSpacePressed, focusMode, editingText, editingModel, showStartModal, showNewBoardPrompt, showExportPrompt, pieMenu, sections, panelDrag]);
 
+    
   useEffect(() => {
     const onMove = (e) => {
       lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
@@ -649,7 +657,7 @@ function WhiteboardCanvas() {
 
   const showToast = useCallback((msg) => { setToast(msg); if (toastTimerRef.current) clearTimeout(toastTimerRef.current); toastTimerRef.current = setTimeout(() => setToast(null), 1700); }, []);
   const syncFlags = useCallback(() => { setCanUndo(historyRef.current.past.length > 0); setCanRedo(historyRef.current.future.length > 0); setZoomPercent(Math.round(cameraRef.current.zoom * 100)); }, []);
-  const ensureImageLoaded = useCallback((it) => { if (it.type !== 'image' || !it.src || imageCacheRef.current.has(it.id)) return; const img = new Image(); img.onload = () => { needsRenderRef.current = true; }; img.src = it.src; imageCacheRef.current.set(it.id, img); }, []);
+  const ensureImageLoaded = useCallback((it) => { if ((it.type !== 'image' && it.type !== 'model3d') || !it.src) return; const cached = imageCacheRef.current.get(it.id); if (cached && cached.src === it.src) return; const img = new Image(); img.onload = () => { needsRenderRef.current = true; }; img.src = it.src; imageCacheRef.current.set(it.id, img); }, []);
   const saveToStorage = useCallback(() => { try { localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ theme: stateRef.current.theme, gridMode: stateRef.current.gridMode, dockPosition: stateRef.current.dockPosition })); } catch {} }, []);
 
   // Multi-Page & Section Management
@@ -1018,7 +1026,7 @@ function WhiteboardCanvas() {
       if (newItems.length) { commitStrokes([...strokesRef.current, ...newItems]); showToast(`Imported ${newItems.length} PDF page(s)`); }
     } catch { showToast('PDF import failed'); }
   }, [commitStrokes, ensureImageLoaded, screenToWorld, showToast]);
-  const handleUnifiedMediaChange = useCallback((e) => { const files = Array.from(e.target.files || []); e.target.value = ''; files.forEach((f) => { if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) importPdfFile(f); else if (f.type.startsWith('image/')) importImageFile(f); }); }, [importImageFile, importPdfFile]);
+  const importObjFile = useCallback(async (file) => {     try {       showToast('Loading 3D Model...');       const objText = await file.text();       const colId = stateRef.current.toolColors.draw || 'ink';       const colorHex = getAdaptiveColor(colId, stateRef.current.theme);       const orbitState = { theta: 0.65, phi: 1.15, distance: 3.4, wireframe: false };       const snapshotUrl = renderObjToSnapshot(objText, colorHex, orbitState, 512, 512);       const cam = cameraRef.current;       const size = (Math.min(window.innerWidth, window.innerHeight) * 0.45) / cam.zoom;       const center = screenToWorld(window.innerWidth * 0.5, window.innerHeight * 0.5);       const item = { id: makeId(), type: 'model3d', name: file.name || 'model.obj', objText, colorId: colId, orbitState, src: snapshotUrl, x: center.x - size * 0.5, y: center.y - size * 0.5, w: size, h: size, rotation: 0 };       item.bounds = computeBounds(item);       ensureImageLoaded(item);       commitStrokes([...strokesRef.current, item]);       selectedIdsRef.current = new Set([item.id]);       pivotRef.current = null;       setTool('select');       needsRenderRef.current = true;       showToast('3D Model Added (Double-click to orbit)');     } catch { showToast('Could not load .obj file'); }   }, [commitStrokes, ensureImageLoaded, screenToWorld, showToast]);    const handleUnifiedMediaChange = useCallback((e) => { const files = Array.from(e.target.files || []); e.target.value = ''; files.forEach((f) => { if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) importPdfFile(f); else if (f.name.toLowerCase().endsWith('.obj')) importObjFile(f); else if (f.type.startsWith('image/')) importImageFile(f); }); }, [importImageFile, importObjFile, importPdfFile]);
 
   const buildBoardJson = useCallback(() => {
     syncActivePageFromRefs();
@@ -1118,9 +1126,9 @@ function WhiteboardCanvas() {
 
     ctx.save();
     ctx.translate(bounds ? -bounds.minX + pad : 0, topHeaderH + (bounds ? -bounds.minY + pad : 0));
-    for (const s of items) if (s.type === 'image') drawStroke(ctx, s, stateRef.current.theme, imageCacheRef.current);
+    for (const s of items) if (s.type === 'image' || s.type === 'model3d') drawStroke(ctx, s, stateRef.current.theme, imageCacheRef.current);
     for (const s of items) if (s.type === 'highlighter') drawStroke(ctx, s, stateRef.current.theme, imageCacheRef.current);
-    for (const s of items) if (s.type !== 'image' && s.type !== 'highlighter') drawStroke(ctx, s, stateRef.current.theme, imageCacheRef.current);
+    for (const s of items) if (s.type !== 'image' && s.type !== 'model3d' && s.type !== 'highlighter') drawStroke(ctx, s, stateRef.current.theme, imageCacheRef.current);
     ctx.restore();
 
     if (topHeaderH > 0) {
@@ -1224,10 +1232,11 @@ function WhiteboardCanvas() {
       ctx.save(); ctx.translate(cam.x, cam.y); ctx.scale(cam.zoom, cam.zoom);
 
       const strokes = strokesRef.current, active = activeStrokeRef.current, selSet = selectedIdsRef.current;
-      for (const s of strokes) if (s.type === 'image' && boxesIntersect(s.bounds || computeBounds(s), vb)) drawStroke(ctx, s, curTheme, imageCacheRef.current);
+      for (const s of strokes) if ((s.type === 'image' || s.type === 'model3d') && !(s.type === 'model3d' && s.id === stateRef.current.editingModelId) && boxesIntersect(s.bounds || computeBounds(s), vb)) drawStroke(ctx, s, curTheme, imageCacheRef.current);
       for (const s of strokes) if (s.type === 'highlighter' && boxesIntersect(s.bounds || computeBounds(s), vb)) drawStroke(ctx, s, curTheme, imageCacheRef.current);
       if (active && active.type === 'highlighter') drawStroke(ctx, active, curTheme, imageCacheRef.current);
-      for (const s of strokes) if (s.type !== 'highlighter' && s.type !== 'image' && !(s.type === 'text' && s.id === stateRef.current.editingTextId) && boxesIntersect(s.bounds || computeBounds(s), vb)) drawStroke(ctx, s, curTheme, imageCacheRef.current);
+      for (const s of strokes) if (s.type !== 'highlighter' && s.type !== 'image' && s.type !== 'model3d' && !(s.type === 'text' && s.id === stateRef.current.editingTextId) && boxesIntersect(s.bounds || computeBounds(s), vb)) drawStroke(ctx, s, curTheme, imageCacheRef.current);
+   
       if (active && active.type !== 'highlighter') drawStroke(ctx, active, curTheme, imageCacheRef.current);
 
       if (insertSpaceRef.current) {
@@ -1381,6 +1390,11 @@ function WhiteboardCanvas() {
       const th = 10 / cam.zoom; let hitItem = null;
       for (let i = strokesRef.current.length - 1; i >= 0; i--) if (isPointNearStroke(wp.x, wp.y, strokesRef.current[i], th)) { hitItem = strokesRef.current[i]; break; }
       if (hitItem) {
+                if (hitItem.type === 'model3d' && e.detail >= 2) {
+          e.preventDefault(); try { canvas.releasePointerCapture(e.pointerId); } catch {}
+          selectedIdsRef.current.clear(); pivotRef.current = null;
+          setEditingModel(hitItem); return;
+        }
         if (hitItem.type === 'text' && e.detail >= 2) {
           e.preventDefault(); try { canvas.releasePointerCapture(e.pointerId); } catch {}
           selectedIdsRef.current.clear(); pivotRef.current = null;
@@ -1550,7 +1564,7 @@ function WhiteboardCanvas() {
   }, [clearHoldTimer, commitStrokes, syncFlags]);
 
   const handleWheel = useCallback((e) => { ctrlTapCandidateRef.current = false; e.preventDefault(); if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > 0) zoomAtPoint(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX, e.clientY); }, [zoomAtPoint]);
-  const handleDrop = useCallback((e) => { e.preventDefault(); Array.from(e.dataTransfer?.files || []).forEach((f) => { if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) importPdfFile(f); else if (f.type.startsWith('image/')) importImageFile(f); }); }, [importImageFile, importPdfFile]);
+  const handleDrop = useCallback((e) => { e.preventDefault(); Array.from(e.dataTransfer?.files || []).forEach((f) => { if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) importPdfFile(f); else if (f.name.toLowerCase().endsWith('.obj')) importObjFile(f); else if (f.type.startsWith('image/')) importImageFile(f); }); }, [importImageFile, importObjFile, importPdfFile]);
   useEffect(() => { const onPaste = (e) => { for (const it of e.clipboardData?.items || []) if (it.type.startsWith('image/')) { const b = it.getAsFile(); if (b) { e.preventDefault(); importImageFile(b); return; } } }; window.addEventListener('paste', onPaste); return () => window.removeEventListener('paste', onPaste); }, [importImageFile]);
 
   useEffect(() => {
@@ -1772,6 +1786,31 @@ function WhiteboardCanvas() {
           placeholder="Type text..." rows={Math.max(1, editingText.text.split('\n').length)}
           className="fixed z-40 bg-transparent outline-none resize-none overflow-hidden p-0.5 border border-dashed rounded select-text"
           style={{ left: `${editingText.x * cameraRef.current.zoom + cameraRef.current.x}px`, top: `${editingText.y * cameraRef.current.zoom + cameraRef.current.y}px`, fontSize: `${editingText.fontSize * cameraRef.current.zoom}px`, lineHeight: 1.28, fontWeight: 500, fontFamily: TEXT_FONT_FAMILY, color: getAdaptiveColor(editingText.colorId, theme), borderColor: currentThemeObj.selectionStroke, width: `${Math.max(140, (measureTextBox(editingText.text || 'Type text...', editingText.fontSize).w + 24) * cameraRef.current.zoom)}px` }}
+        />
+      )}
+
+            {editingModel && (
+        <Model3DViewer
+          item={editingModel}
+          screenRect={{
+            x: editingModel.x * cameraRef.current.zoom + cameraRef.current.x,
+            y: editingModel.y * cameraRef.current.zoom + cameraRef.current.y,
+            w: editingModel.w * cameraRef.current.zoom,
+            h: editingModel.h * cameraRef.current.zoom,
+          }}
+          colorHex={getAdaptiveColor(toolColors.draw || editingModel.colorId, theme)}
+          isDark={isDark}
+          onCommit={(id, newSnapshot, newOrbit) => {
+            const updated = strokesRef.current.map((s) => {
+              if (s.id !== id) return s;
+              const next = { ...s, src: newSnapshot, orbitState: newOrbit, colorId: stateRef.current.toolColors.draw || s.colorId };
+              ensureImageLoaded(next);
+              return next;
+            });
+            commitStrokes(updated);
+            setEditingModel(null);
+            needsRenderRef.current = true;
+          }}
         />
       )}
 
