@@ -579,6 +579,8 @@ function WhiteboardCanvas() {
   const [dockPosition, setDockPosition] = useState('top');
   const [focusMode, setFocusMode] = useState(false);
   const [isHidingTransformUI, setIsHidingTransformUI] = useState(false);
+  const [isMovingSelection, setIsMovingSelection] = useState(false);
+  const [, setModelOverlayTick] = useState(0);
   const [zoomPercent, setZoomPercent] = useState(Math.round(DEFAULT_ZOOM * 100));
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -593,6 +595,7 @@ function WhiteboardCanvas() {
   const [editingModel, setEditingModel] = useState(null);
   const [selectedModelId, setSelectedModelId] = useState(null);
   const [modelAutoSpin, setModelAutoSpin] = useState(false);
+  const editingModelRef = useRef(null);
   const lastModelClickRef = useRef({ id: null, time: 0 });
 
   const [hamburgerOpen, setHamburgerOpen] = useState(false);
@@ -628,7 +631,8 @@ function WhiteboardCanvas() {
   const stateRef = useRef({ theme, tool, colorId, toolColors, strokeSize, dashStyle, fillMode, gridMode, dockPosition, isSpacePressed, focusMode, editingTextId: null, editingModelId: null });
 
   useEffect(() => {
-    editingTextRef.current = editingText; showStartModalRef.current = showStartModal; showNewBoardPromptRef.current = showNewBoardPrompt; showExportPromptRef.current = showExportPrompt;
+    editingTextRef.current = editingText; editingModelRef.current = editingModel;
+    showStartModalRef.current = showStartModal; showNewBoardPromptRef.current = showNewBoardPrompt; showExportPromptRef.current = showExportPrompt;
     pieMenuRef.current = pieMenu; sectionsRef.current = sections; panelDragRef.current = panelDrag;
 
     stateRef.current = { theme, tool, colorId, toolColors, strokeSize, dashStyle, fillMode, gridMode, dockPosition, isSpacePressed, focusMode, editingTextId: editingText && !editingText.isNew ? editingText.id : null, editingModelId: editingModel ? editingModel.id : null };
@@ -636,10 +640,14 @@ function WhiteboardCanvas() {
     needsRenderRef.current = true;
   }, [theme, tool, colorId, toolColors, strokeSize, dashStyle, fillMode, gridMode, dockPosition, isSpacePressed, focusMode, editingText, editingModel, showStartModal, showNewBoardPrompt, showExportPrompt, pieMenu, sections, panelDrag]);
 
+  const bumpModelOverlay = useCallback(() => {
+    if (selectedIdsRef.current.size === 1) setModelOverlayTick((t) => (t + 1) % 100000);
+  }, []);
+
   useEffect(() => {
     const onMove = (e) => {
       lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
-      if (stateRef.current.isSpacePressed && !showStartModalRef.current && !showNewBoardPromptRef.current && !showExportPromptRef.current && !editingTextRef.current && !(pieMenuRef.current && !pieMenuRef.current.closing)) {
+      if (stateRef.current.isSpacePressed && !showStartModalRef.current && !showNewBoardPromptRef.current && !showExportPromptRef.current && !editingTextRef.current && !editingModelRef.current && !(pieMenuRef.current && !pieMenuRef.current.closing)) {
         if (spacePanLastPosRef.current) { cameraRef.current.x += e.clientX - spacePanLastPosRef.current.x; cameraRef.current.y += e.clientY - spacePanLastPosRef.current.y; needsRenderRef.current = true; }
         spacePanLastPosRef.current = { x: e.clientX, y: e.clientY };
       }
@@ -662,6 +670,7 @@ function WhiteboardCanvas() {
       const onlyId = Array.from(selectedIdsRef.current)[0];
       const found = strokesRef.current.find((s) => s.id === onlyId && s.type === 'model3d');
       setSelectedModelId(found ? found.id : null);
+      if (found) setModelOverlayTick((t) => (t + 1) % 100000);
     } else {
       setSelectedModelId(null);
     }
@@ -670,6 +679,24 @@ function WhiteboardCanvas() {
 
   const ensureImageLoaded = useCallback((it) => { if ((it.type !== 'image' && it.type !== 'model3d') || !it.src) return; const cached = imageCacheRef.current.get(it.id); if (cached && cached.src === it.src) return; const img = new Image(); img.onload = () => { needsRenderRef.current = true; }; img.src = it.src; imageCacheRef.current.set(it.id, img); }, []);
   const saveToStorage = useCallback(() => { try { localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ theme: stateRef.current.theme, gridMode: stateRef.current.gridMode, dockPosition: stateRef.current.dockPosition })); } catch {} }, []);
+
+  // Re-snapshot adaptive 'ink' 3D models when theme changes between Dark and Light
+  useEffect(() => {
+    const hasInk3D = strokesRef.current.some((s) => s.type === 'model3d' && s.colorId === 'ink');
+    if (!hasInk3D) return;
+    const hex = getAdaptiveColor('ink', theme);
+    strokesRef.current = strokesRef.current.map((s) => {
+      if (s.type !== 'model3d' || s.colorId !== 'ink') return s;
+      try {
+        const next = { ...s, src: renderObjToSnapshot(s.objText, hex, s.orbitState, 512, 512) };
+        ensureImageLoaded(next);
+        return next;
+      } catch {
+        return s;
+      }
+    });
+    needsRenderRef.current = true;
+  }, [theme, ensureImageLoaded]);
 
   // Multi-Page & Section Management
   const syncActivePageFromRefs = useCallback(() => {
@@ -1271,7 +1298,6 @@ function WhiteboardCanvas() {
     }
     const url = URL.createObjectURL(new Blob([pdfBytes], { type: 'application/pdf' })), a = document.createElement('a'); a.href = url; a.download = `SrkNotes-${Date.now()}.pdf`; a.click(); URL.revokeObjectURL(url); showToast(`Exported ${pageImages.length}-page PDF`);
   }, [getOrderedExportPages, renderExportPageCanvas, showToast]);
-
   const minViewport = typeof window !== 'undefined' ? Math.min(window.innerWidth, window.innerHeight) : 800;
   const pieRadius = Math.max(66, Math.min(104, Math.round(minViewport * 0.125))), pieItemSize = Math.max(36, Math.min(44, Math.round(pieRadius * 0.44)));
 
@@ -1496,7 +1522,7 @@ function WhiteboardCanvas() {
         if (e.shiftKey) { if (selectedIdsRef.current.has(hitItem.id)) members.forEach((id) => selectedIdsRef.current.delete(id)); else members.forEach((id) => selectedIdsRef.current.add(id)); pivotRef.current = null; }
         else if (!selectedIdsRef.current.has(hitItem.id)) { selectedIdsRef.current = new Set(members); pivotRef.current = null; }
         transformStateRef.current = { mode: 'move', startX: wp.x, startY: wp.y, origPivot: pivotRef.current ? { ...pivotRef.current } : null };
-        dragOriginalStrokesRef.current = strokesRef.current; syncSelectedModelUI(); needsRenderRef.current = true;
+        dragOriginalStrokesRef.current = strokesRef.current; setIsMovingSelection(true); syncSelectedModelUI(); needsRenderRef.current = true;
       } else {
         const baseSelection = e.shiftKey ? new Set(selectedIdsRef.current) : new Set();
         if (!e.shiftKey) { selectedIdsRef.current.clear(); pivotRef.current = null; }
@@ -1547,7 +1573,7 @@ function WhiteboardCanvas() {
     }
 
     if (isPanningRef.current) {
-      if (e.pointerType === 'mouse' && e.buttons === 0) { isPanningRef.current = false; return; }
+      if (e.pointerType === 'mouse' && e.buttons === 0) { isPanningRef.current = false; bumpModelOverlay(); return; }
       cameraRef.current.x = panStartRef.current.camX + (e.clientX - panStartRef.current.x); cameraRef.current.y = panStartRef.current.camY + (e.clientY - panStartRef.current.y); needsRenderRef.current = true; return;
     }
 
@@ -1626,21 +1652,23 @@ function WhiteboardCanvas() {
       if (cur.type === 'draw' && holdAnchorRef.current && Math.hypot(wp.x - holdAnchorRef.current.x, wp.y - holdAnchorRef.current.y) > 6 / cameraRef.current.zoom) scheduleHoldRecognition(wp);
       needsRenderRef.current = true;
     }
-  }, [clearHamburgerTimers, clearHoldTimer, openPieMenuAt, scheduleHoldRecognition, screenToWorld, syncFlags]);
+  }, [bumpModelOverlay, clearHamburgerTimers, clearHoldTimer, openPieMenuAt, scheduleHoldRecognition, screenToWorld, syncFlags]);
 
   const handlePointerUp = useCallback((e) => {
     clearHoldTimer();
     if (e.pointerType === 'touch') { activePointersRef.current.delete(e.pointerId); if (activePointersRef.current.size < 2) pinchStateRef.current = null; }
-    if (isPanningRef.current) { isPanningRef.current = false; return; }
+    if (isPanningRef.current) { isPanningRef.current = false; bumpModelOverlay(); return; }
     if (insertSpaceRef.current) {
       const { startY, currentY, originalStrokes, affectedIds } = insertSpaceRef.current; insertSpaceRef.current = null;
       if (Math.abs(currentY - startY) > 0.5 && affectedIds.size > 0) { historyRef.current.past.push(originalStrokes); if (historyRef.current.past.length > 100) historyRef.current.past.shift(); historyRef.current.future = []; isDirtyRef.current = true; syncFlags(); }
       needsRenderRef.current = true; return;
     }
     if (transformStateRef.current) {
-      const mode = transformStateRef.current.mode; transformStateRef.current = null; if (mode !== 'move') setIsHidingTransformUI(false);
+      const mode = transformStateRef.current.mode; transformStateRef.current = null;
+      if (mode === 'move') setIsMovingSelection(false);
+      else setIsHidingTransformUI(false);
       if (mode !== 'pivot' && dragOriginalStrokesRef.current && strokesRef.current !== dragOriginalStrokesRef.current) { historyRef.current.past.push(dragOriginalStrokesRef.current); historyRef.current.future = []; isDirtyRef.current = true; syncFlags(); }
-      dragOriginalStrokesRef.current = null; needsRenderRef.current = true; return;
+      dragOriginalStrokesRef.current = null; bumpModelOverlay(); needsRenderRef.current = true; return;
     }
     if (lassoRef.current) { lassoRef.current = null; syncSelectedModelUI(); needsRenderRef.current = true; return; }
     if (preEraseSnapshotRef.current !== null) { if (erasedThisDragRef.current) { historyRef.current.past.push(preEraseSnapshotRef.current); historyRef.current.future = []; isDirtyRef.current = true; syncFlags(); } preEraseSnapshotRef.current = null; erasedThisDragRef.current = false; return; }
@@ -1653,7 +1681,7 @@ function WhiteboardCanvas() {
         if (['rect', 'circle', 'coord-grid'].includes(sm)) setTool(prevToolBeforeOneShotRef.current || 'draw');
       } else { f.bounds = computeBounds(f); commitStrokes([...strokesRef.current, f]); }
     }
-  }, [clearHoldTimer, commitStrokes, syncFlags, syncSelectedModelUI]);
+  }, [bumpModelOverlay, clearHoldTimer, commitStrokes, syncFlags, syncSelectedModelUI]);
 
   const handleWheel = useCallback((e) => { ctrlTapCandidateRef.current = false; e.preventDefault(); if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > 0) zoomAtPoint(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX, e.clientY); }, [zoomAtPoint]);
   const handleDrop = useCallback((e) => { e.preventDefault(); Array.from(e.dataTransfer?.files || []).forEach((f) => { if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) importPdfFile(f); else if (f.name.toLowerCase().endsWith('.obj')) importObjFile(f); else if (f.type.startsWith('image/')) importImageFile(f); }); }, [importImageFile, importObjFile, importPdfFile]);
@@ -1666,6 +1694,15 @@ function WhiteboardCanvas() {
       if (showExportPromptRef.current) { if (e.key === 'Escape') { e.preventDefault(); setShowExportPrompt(false); } return; }
       if (showStartModalRef.current) { if (e.key === 'Escape') { e.preventDefault(); handleCreateNewBoard(); } return; }
       if (showNewBoardPromptRef.current) { if (e.key === 'Escape') { e.preventDefault(); setShowNewBoardPrompt(false); } return; }
+
+      // While live 3D viewer is open, allow 1-5 live color keys and block other canvas shortcuts
+      if (editingModelRef.current) {
+        if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+          const dm = e.code.match(/^(?:Digit|Numpad)([1-5])$/);
+          if (dm) { const i = Number(dm[1]) - 1; if (ADAPTIVE_PALETTE[i]) handleSelectColor(ADAPTIVE_PALETTE[i].id); }
+        }
+        return;
+      }
 
       const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
       if (e.altKey && key === 'g') { e.preventDefault(); closePieMenuClockwise(); handleUngroupSelected(); return; }
@@ -1766,7 +1803,7 @@ function WhiteboardCanvas() {
       setTool('draw'); needsRenderRef.current = true;
     };
     const onKeyUp = (e) => {
-      if (e.code === 'Space') { spacePanLastPosRef.current = null; setIsSpacePressed(false); }
+      if (e.code === 'Space') { spacePanLastPosRef.current = null; setIsSpacePressed(false); bumpModelOverlay(); }
       if (e.key === 'Alt') { e.preventDefault(); return; }
       if (e.key === 'Control') {
         if (ctrlTapCandidateRef.current && SHAPE_TOOL_IDS.includes(stateRef.current.tool)) {
@@ -1780,7 +1817,7 @@ function WhiteboardCanvas() {
     const onBlur = () => { spacePanLastPosRef.current = null; setIsSpacePressed(false); clearPieTimers(); setPieMenu(null); restoreFromCtrlEraser(); };
     window.addEventListener('keydown', onKeyDown); window.addEventListener('keyup', onKeyUp); window.addEventListener('blur', onBlur);
     return () => { window.removeEventListener('keydown', onKeyDown); window.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur); };
-  }, [activateShapeTool, clearHamburgerTimers, clearHoldTimer, clearPieTimers, closePieMenuClockwise, commitStrokes, ensureImageLoaded, handleAddBlankPage, handleCreateNewBoard, handleCycleDash, handleCycleFill, handleDeleteSelected, handleGroupSelected, handleNextPage, handleOpenBoardClick, handlePrevPage, handleRedo, handleRequestNewBoard, handleSaveBoard, handleSelectColor, handleUndo, handleUngroupSelected, handleZoomFit, handleZoomFitSelected, handleZoomIn, handleZoomOut, handleZoomReset, openPieMenuAt, showToast, syncActivePageFromRefs, syncFlags, syncPagesUI, syncSelectedModelUI]);
+  }, [activateShapeTool, bumpModelOverlay, clearHamburgerTimers, clearHoldTimer, clearPieTimers, closePieMenuClockwise, commitStrokes, ensureImageLoaded, handleAddBlankPage, handleCreateNewBoard, handleCycleDash, handleCycleFill, handleDeleteSelected, handleGroupSelected, handleNextPage, handleOpenBoardClick, handlePrevPage, handleRedo, handleRequestNewBoard, handleSaveBoard, handleSelectColor, handleUndo, handleUngroupSelected, handleZoomFit, handleZoomFitSelected, handleZoomIn, handleZoomOut, handleZoomReset, openPieMenuAt, showToast, syncActivePageFromRefs, syncFlags, syncPagesUI, syncSelectedModelUI]);
 
   const getCursorClass = () => isHidingTransformUI ? 'cursor-none' : isSpacePressed ? 'cursor-grabbing' : tool === 'hand' ? 'cursor-grab active:cursor-grabbing' : tool === 'select' ? 'cursor-default' : tool === 'insert-space' ? 'cursor-ns-resize' : tool === 'eraser' ? 'cursor-cell' : tool === 'text' ? 'cursor-text' : 'cursor-crosshair';
 
@@ -1881,18 +1918,22 @@ function WhiteboardCanvas() {
         />
       )}
 
-      {!editingModel && !isHidingTransformUI && selectedModelId && (() => {
+      {!editingModel && !isHidingTransformUI && !isMovingSelection && selectedModelId && (() => {
         const m = strokesRef.current.find((s) => s.id === selectedModelId && s.type === 'model3d');
         if (!m) return null;
         const cam = cameraRef.current;
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
         const sx = m.x * cam.zoom + cam.x;
         const sy = m.y * cam.zoom + cam.y;
         const sw = m.w * cam.zoom;
+        const btnLeft = Math.max(10, Math.min(vw - 116, sx + sw + 14));
+        const btnTop = Math.max(56, Math.min(vh - 96, sy));
         const btnCls = `px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border backdrop-blur-md transition-colors cursor-pointer whitespace-nowrap shadow-lg ${isDark ? 'bg-[#1c1c1e]/92 border-white/15 text-white hover:bg-white/15' : 'bg-white/95 border-slate-900/15 text-slate-800 hover:bg-slate-100'}`;
         return (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            style={{ left: `${Math.min((typeof window !== 'undefined' ? window.innerWidth : 1280) - 110, sx + sw + 14)}px`, top: `${Math.max(56, sy)}px` }}
+            style={{ left: `${btnLeft}px`, top: `${btnTop}px` }}
             className="fixed z-[25] flex flex-col gap-1.5"
           >
             <button type="button" onClick={() => { selectedIdsRef.current.clear(); setSelectedModelId(null); setModelAutoSpin(false); setEditingModel(m); }} className={btnCls}>
@@ -1985,7 +2026,7 @@ function WhiteboardCanvas() {
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold tracking-wide">Pages ({pagesState.length})</span>
             <div className="flex items-center gap-1.5">
-<button type="button" onClick={handleCreateSection} className={`px-2 py-1 rounded-md text-[10px] font-medium cursor-pointer ${isDark ? 'bg-white/10 hover:bg-white/15 text-amber-300' : 'bg-amber-50 hover:bg-amber-100 text-amber-700'}`}>+ Section</button>
+              <button type="button" onClick={handleCreateSection} className={`px-2 py-1 rounded-md text-[10px] font-medium cursor-pointer ${isDark ? 'bg-white/10 hover:bg-white/15 text-amber-300' : 'bg-amber-50 hover:bg-amber-100 text-amber-700'}`}>+ Section</button>
               <button type="button" onClick={handleAddBlankPage} className="px-2 py-1 rounded-md text-[10px] font-semibold bg-sky-500 hover:bg-sky-400 text-white cursor-pointer">+ Page</button>
               <button type="button" onClick={() => setPageOverviewOpen(false)} className={`px-1.5 py-1 rounded-md text-[10px] cursor-pointer ${isDark ? 'hover:bg-white/10 text-white/70' : 'hover:bg-slate-200 text-slate-600'}`}>✕</button>
             </div>
