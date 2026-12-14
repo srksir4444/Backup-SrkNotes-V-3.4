@@ -320,7 +320,7 @@ function drawCoordinateGrid(ctx, it, tid) {
 }
 function drawStroke(ctx, it, tid, imgCache) {
   if (it.type === 'coord-grid') { drawCoordinateGrid(ctx, it, tid); return; }
-  if (it.type === 'image') {
+  if (it.type === 'image' || it.type === 'model3d') {
     const img = imgCache?.get(it.id); ctx.save(); ctx.translate(it.x + it.w * 0.5, it.y + it.h * 0.5); if (it.rotation) ctx.rotate(it.rotation);
     if (img && img.complete && img.naturalWidth > 0) ctx.drawImage(img, -it.w * 0.5, -it.h * 0.5, it.w, it.h);
     else { ctx.fillStyle = isDarkTheme(tid) ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'; ctx.fillRect(-it.w * 0.5, -it.h * 0.5, it.w, it.h); }
@@ -1813,7 +1813,7 @@ function WhiteboardCanvas() {
       )}
 
       <input ref={fileInputRef} type="file" accept=".srknotes,.json" onChange={handleFallbackOpenFile} className="hidden" />
-      <input ref={mediaInputRef} type="file" accept="image/*,.pdf,application/pdf" multiple onChange={handleUnifiedMediaChange} className="hidden" />
+      <input ref={mediaInputRef} type="file" accept="image/*,.pdf,application/pdf,.obj" multiple onChange={handleUnifiedMediaChange} className="hidden" />
 
       {!focusMode && (
         <MacDock uiDropShadow={uiDropShadow} position={dockPosition}>
